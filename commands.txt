@@ -9,3 +9,4 @@ market - S&P 500, Nasdaq, DXY, US 10Y Treasury yield and VIX, no cache
 calendar - Upcoming FOMC, CPI, jobs and EIA releases in UTC+8; optional 30 days
 exrate - Get USD exchange rates (PHP, MYR, TWD, HKD, CNY, THB, VND)
 eth - ETH daily brief: price, DeFi TVL, top protocols, stablecoins, DEX volume
+hylid - Hydration Money Market available liquidity for Polkadot USDT, USDC and DOT

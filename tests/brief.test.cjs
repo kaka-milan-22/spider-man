@@ -270,7 +270,8 @@ test('all image assets are embedded and the only script is served by the same Wo
 test('production preserves both daily schedules and the brief is a public bot command', () => {
   const { readFileSync } = require('node:fs');
   for (const path of ['wrangler.toml', 'wrangler.toml.example']) {
-    assert.match(readFileSync(path, 'utf8'), /crons\s*=\s*\["30 2 \* \* \*", "0 3 \* \* \*"\]/);
+    const crons = JSON.parse(readFileSync(path, 'utf8').match(/^crons = (.+)$/m)[1]);
+    assert.deepEqual(crons.sort(), ['*/10 * * * *', '0 3 * * *', '30 2 * * *']);
   }
   assert.match(readFileSync('commands.txt', 'utf8'), /^brief - /m);
 });

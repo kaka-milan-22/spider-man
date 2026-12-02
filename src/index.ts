@@ -1,3 +1,4 @@
+import { hydrationAlert, hydrationQuote } from './hydration';
 import { readCache, writeCache, withTimeout } from './storage';
 import { Env, ProcessedStory, HNStory, TelegramUpdate } from './types';
 import { getConfig } from './config';
@@ -146,6 +147,11 @@ async function handleCommand(
     observe(env.HN_STORIES, 'telegram', () => sendMessage(config.telegramBotToken, String(chatId), text, options));
 
   try {
+    if (command === '/hylid') {
+      await reply(await hydrationQuote());
+      return;
+    }
+
     if (command === '/brief') {
       await observe(env.HN_STORIES, 'telegram', () => sendBrief(env, false, requestOrigin));
       return;
@@ -295,6 +301,11 @@ export default {
     ctx: ExecutionContext
   ): Promise<void> {
     switch (controller.cron) {
+      case '*/10 * * * *':
+        ctx.waitUntil(hydrationAlert().then(async message => {
+          if (message) await sendMessage(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID, message);
+        }));
+        break;
       case '30 2 * * *':
         ctx.waitUntil(handleHNDigest(env));
         break;
@@ -316,13 +327,14 @@ export default {
       const briefResponse = await serveBrief(request, env);
       if (briefResponse) return briefResponse;
 
-      if (['/admin/commands/sync', '/admin/webhook/migrate', '/admin/crypto/probe', '/admin/brief/refresh'].includes(url.pathname)) {
+      if (['/admin/hydration/quote', '/admin/commands/sync', '/admin/webhook/migrate', '/admin/crypto/probe', '/admin/brief/refresh'].includes(url.pathname)) {
         if (request.method !== 'POST') {
           return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
         }
         if (!await hasValidWebhookSecret(request, env.COMMAND_SYNC_TOKEN)) {
           return new Response('Forbidden', { status: 403 });
         }
+        if (url.pathname === '/admin/hydration/quote') return new Response(await hydrationQuote());
         if (url.pathname === '/admin/crypto/probe') return Response.json(await probeCryptoSources(env));
         if (url.pathname === '/admin/brief/refresh') return Response.json({ ok: true, briefUrl: await sendBrief(env, true) });
         if (url.pathname === '/admin/webhook/migrate') {
