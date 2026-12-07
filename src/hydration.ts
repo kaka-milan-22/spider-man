@@ -28,29 +28,34 @@ async function call(to: string, data: string, block: string, words: number) {
   return result.slice(2).match(/.{64}/g)!.map(word => BigInt('0x' + word));
 }
 
-async function liquidity(symbol: Symbol, block: string) {
+type LiquidityBasis = 'reserve-balance' | 'borrow-capped';
+
+async function liquidity(symbol: Symbol, block: string, basis: LiquidityBasis) {
   const { address, decimals } = assets[symbol];
   // Aave V3 Pool.getReserveData(address), configuration + token addresses.
   const reserve = await call(POOL, '0x35ea6a75' + address.slice(2).padStart(64, '0'), block, 15);
   const config = reserve[0];
-  if (((config >> 48n) & 255n) !== BigInt(decimals) || !reserve[8] || !reserve[10]) {
+  if (((config >> 48n) & 255n) !== BigInt(decimals) || !reserve[8] || (basis === 'borrow-capped' && !reserve[10])) {
     throw new Error('Unexpected Hydration reserve: ' + symbol);
   }
+  const balance = call(address, '0x70a08231' + reserve[8].toString(16).padStart(64, '0'), block, 1);
+  if (basis === 'reserve-balance') return (await balance)[0];
+
   const cap = (config >> 80n) & ((1n << 36n) - 1n);
   const [cash, debt] = await Promise.all([
-    call(address, '0x70a08231' + reserve[8].toString(16).padStart(64, '0'), block, 1),
+    balance,
     cap ? call('0x' + reserve[10].toString(16).padStart(40, '0'), '0x18160ddd', block, 1) : [0n],
   ]);
   const headroom = cap * 10n ** BigInt(decimals) - debt[0] - 1n;
   return cap && headroom < cash[0] ? (headroom > 0n ? headroom : 0n) : cash[0];
 }
 
-export async function snapshot(symbols: Symbol[]) {
+export async function snapshot(symbols: Symbol[], basis: LiquidityBasis = 'borrow-capped') {
   const block = await rpc('eth_getBlockByNumber', ['latest', false]) as { number: string; timestamp: string };
   if (!/^0x[0-9a-f]+$/i.test(block.number) || !/^0x[0-9a-f]+$/i.test(block.timestamp)) throw new Error('Invalid block');
   const time = Number(block.timestamp) * 1000;
   if (Math.abs(Date.now() - time) > 180000) throw new Error('Stale Hydration RPC block');
-  const rows = await Promise.all(symbols.map(async symbol => ({ symbol, amount: await liquidity(symbol, block.number) })));
+  const rows = await Promise.all(symbols.map(async symbol => ({ symbol, amount: await liquidity(symbol, block.number, basis) })));
   return { block: Number(block.number), time, rows };
 }
 
@@ -66,8 +71,8 @@ function formatAmount(amount: bigint, symbol: Symbol) {
 }
 
 export async function hydrationQuote() {
-  const { block, time, rows } = await snapshot(['USDT', 'USDC', 'DOT']);
-  return ['Hydration Money Market · Available Liquidity', ...rows.map(r => formatAmount(r.amount, r.symbol)),
+  const { block, time, rows } = await snapshot(['USDT', 'USDC', 'DOT'], 'reserve-balance');
+  return ['Hydration Money Market · Reserve Balance', ...rows.map(r => formatAmount(r.amount, r.symbol)),
     'Block: ' + block, 'Time: ' + formatTime(time)].join('\n');
 }
 
