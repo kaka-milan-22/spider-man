@@ -6,6 +6,8 @@ echo "🚀 Syncing to Cloudflare..."
 
 npm run typecheck
 npm test
-npm run deploy -- "$@"
+npm run build
+npm run test:bundle
+npm run deploy -- --prebuilt "$@"
 
 echo "✅ Done!"

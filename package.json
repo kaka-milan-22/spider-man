@@ -18,6 +18,7 @@
     "secret:put": "cf workers secrets update",
     "secrets": "echo 'Run: npm run secret:put -- TELEGRAM_BOT_TOKEN' && echo 'Run: npm run secret:put -- TELEGRAM_CHAT_ID' && echo 'Run: npm run secret:put -- TELEGRAM_WEBHOOK_SECRET'",
     "test": "node --test tests/*.test.cjs",
+    "test:bundle": "node --test tests/worker-bundle.test.mjs",
     "test:scheduled": "cf dev",
     "telegram:setup": "node scripts/setup-telegram.mjs",
     "typecheck": "tsc --noEmit",

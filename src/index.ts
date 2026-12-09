@@ -1,4 +1,4 @@
-import { hydrationAlert, hydrationQuote } from './hydration';
+import { hydrationQuote } from './hydration';
 import { readCache, writeCache, withTimeout } from './storage';
 import { Env, ProcessedStory, HNStory, TelegramUpdate } from './types';
 import { getConfig } from './config';
@@ -301,11 +301,6 @@ export default {
     ctx: ExecutionContext
   ): Promise<void> {
     switch (controller.cron) {
-      case '*/10 * * * *':
-        ctx.waitUntil(hydrationAlert().then(async message => {
-          if (message) await sendMessage(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID, message);
-        }));
-        break;
       case '30 2 * * *':
         ctx.waitUntil(handleHNDigest(env));
         break;
