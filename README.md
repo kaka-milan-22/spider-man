@@ -101,7 +101,7 @@ US 10Y
 
 `/stocks`, `/oil`, `/market` and `/calendar` make fresh requests with `cache: 'no-store'` and do not fall back to cached prices or calendars.
 They identify unavailable sources while preserving successful results. Fresh requests do not remove upstream delays or turn weekly publications into live data.
-The Wrangler `cache_option_enabled` flag enables this fetch option with the project's compatibility date.
+The `cache_option_enabled` flag in `cloudflare.config.ts` enables this fetch option with the project's compatibility date.
 
 ## Economic calendar
 
@@ -135,32 +135,28 @@ Business-cache reads and writes also have one-second deadlines. HN, Ars, exchang
 | `POST /trigger` | Same secret; forces a fresh market brief and sends it to the configured group |
 
 An absent or incorrect secret rejects the protected HTTP request. Cron runs internally without this header.
-Version preview URLs are disabled with `preview_urls = false` so older versions cannot provide an alternative unprotected entry point.
+Version preview URLs are disabled with `previewUrls: false` so older versions cannot provide an alternative unprotected entry point.
 
 ## Setup and deployment
 
-Use Node.js 20+ compatible with your installed Wrangler version, npm, a Cloudflare account and a Telegram bot created through [@BotFather](https://t.me/botfather).
+Use Node.js 24.22+ LTS, npm, a Cloudflare account and a Telegram bot created through [@BotFather](https://t.me/botfather). Cloudflare CLI 1.0 delegates local development and builds to Vite with the Cloudflare Vite plugin.
 Add the bot to the target group and obtain its numeric group ID. For a new bot without a registered Webhook, the Telegram `getUpdates` API can identify it after a group command is sent. Keep bot tokens out of browser URLs and logs.
 
-For a **new installation**, copy `wrangler.toml.example` to `wrangler.toml`; preserve the existing configuration when updating a deployed bot.
-Set your Worker name, Cloudflare `account_id` if needed, and KV binding ID. Use a separate preview KV namespace for development.
+For a **new installation**, copy `cloudflare.config.example.ts` to `cloudflare.config.ts`. Set your Worker name, `BRIEF_BASE_URL`, and Cloudflare `accountId` if needed. For an existing deployment, keep its configuration and KV ID. Local development uses local KV by default.
 
 ```bash
 npm install
-npx wrangler login
-npm run kv:create
-npx wrangler kv namespace create HN_STORIES --preview
+npx cf auth login
+npm run kv:create    # New installations only
 ```
 
-Create the Worker with `npm run deploy` if it does not yet exist, then store its secrets through Wrangler:
+Set the returned namespace ID on the `HN_STORIES` binding. For the first deployment, use your secret manager to prepare a dotenv or JSON file containing `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and `TELEGRAM_WEBHOOK_SECRET`, then run:
 
 ```bash
-npx wrangler secret put TELEGRAM_BOT_TOKEN
-npx wrangler secret put TELEGRAM_CHAT_ID
-npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
-# Required only for /exrate:
-npx wrangler secret put CURRENCY_API_KEY
+npm run deploy -- --secrets-file /path/to/worker-secrets
 ```
+
+Later deployments inherit existing Worker Secrets. To update one, run `npm run secret:put -- TELEGRAM_BOT_TOKEN`. For exchange rates, set `CURRENCY_API_KEY` with `npm run secret:put -- CURRENCY_API_KEY`.
 
 Use a random 32–256-character Webhook secret containing letters, digits, underscores or hyphens.
 Inject the same `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` and `TELEGRAM_WEBHOOK_SECRET` into the setup process using your secret manager, then run:
@@ -204,29 +200,31 @@ Separate daily cron triggers preserve the HN digest at 10:30 UTC+8 and generate 
 
 Cloudflare cron expressions use UTC. The Worker dispatches each expression to its own handler; both entries are required.
 
-```toml
-[triggers]
-crons = ["30 2 * * *", "0 3 * * *"] # 10:30 and 11:00 UTC+8
+```ts
+triggers: [
+  triggers.scheduled({ schedule: "30 2 * * *" }),
+  triggers.scheduled({ schedule: "0 3 * * *" }),
+],
 ```
 
 ### Local commands
 
 ```bash
 npm run dev             # Local Worker server
-npm run test:scheduled  # Local server exposing /__scheduled for cron testing
+npm run test:scheduled  # Local server with Cron Trigger testing
 npm run typecheck       # TypeScript validation
 npm test                # Offline regression tests
-npm run logs            # Live Worker logs; treat request headers as sensitive
+npm run logs            # Stream live events from Workers Logs
 npm run deploy          # Deploy Worker code and configured cron
 npm run telegram:setup  # Configure Webhook and command menus
 ```
 
-`npm run trigger` is an alias for scheduled local development; it does not invoke production. Test each handler via `/__scheduled?cron=30+2+*+*+*` (HN) or `/__scheduled?cron=0+3+*+*+*` (market brief).
+`npm run trigger` is an alias for scheduled local development; it does not invoke production. Use Cron Triggers in Local Explorer (`/cdn-cgi/local/explorer`) or request `/cdn-cgi/local/scheduled?cron=30+2+*+*+*` for HN and `/cdn-cgi/local/scheduled?cron=0+3+*+*+*` for the market brief.
 `sync.sh` validates and deploys, and `deploy.sh` installs dependencies, validates and deploys. Neither runs menu setup automatically because it requires the setup-process credentials.
 
 Menu-only maintenance can also use `POST /admin/commands/sync?language=zh` (languages: empty, `en`, `zh`) with a temporary `COMMAND_SYNC_TOKEN` in `X-Telegram-Bot-Api-Secret-Token`. It updates and verifies group, administrator and owner menus without changing the Webhook. Remove the temporary Secret after use; the endpoint rejects requests when it is absent.
 
-Production uses `https://econ.kakacn.com` with the custom domain recorded in `wrangler.toml`. Report links and the Telegram Webhook use this origin; `workers_dev = false` and `preview_urls = false` keep the default and preview entry points disabled. During a future migration, the temporary-token-protected `POST /admin/webhook/migrate` preserves the shared Webhook Secret and pending updates, verifies the new URL, and sends a report to the group before the old route is disabled.
+Production uses `https://econ.kakacn.com` with the custom domain recorded in `cloudflare.config.ts`. Report links and the Telegram Webhook use this origin; `workersDev: false` and `previewUrls: false` keep the default and preview entry points disabled. During a future migration, the temporary-token-protected `POST /admin/webhook/migrate` preserves the shared Webhook Secret and pending updates, verifies the new URL, and sends a report to the group before the old route is disabled.
 
 ## Data sources and code
 

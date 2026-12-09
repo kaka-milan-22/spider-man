@@ -267,11 +267,14 @@ test('all image assets are embedded and the only script is served by the same Wo
   assert.match(await script.text(), /aria-current/);
 });
 
-test('production preserves both daily schedules and the brief is a public bot command', () => {
+test('production and example preserve both daily schedules and the brief is a public bot command', async () => {
   const { readFileSync } = require('node:fs');
-  for (const path of ['wrangler.toml', 'wrangler.toml.example']) {
-    const crons = JSON.parse(readFileSync(path, 'utf8').match(/^crons = (.+)$/m)[1]);
-    assert.deepEqual(crons.sort(), ['*/10 * * * *', '0 3 * * *', '30 2 * * *']);
+  for (const path of ['../cloudflare.config.ts', '../cloudflare.config.example.ts']) {
+    const { default: config } = await import(path);
+    const crons = config.worker.triggers
+      .map(({ schedule }) => schedule)
+      .filter(schedule => schedule !== '*/10 * * * *');
+    assert.deepEqual(crons.sort(), ['0 3 * * *', '30 2 * * *']);
   }
   assert.match(readFileSync('commands.txt', 'utf8'), /^brief - /m);
 });

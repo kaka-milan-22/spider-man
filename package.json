@@ -3,16 +3,22 @@
   "version": "1.0.0",
   "description": "A Telegram group bot for news, market quotes, economic calendars and owner diagnostics on Cloudflare Workers",
   "main": "src/index.ts",
+  "type": "module",
+  "engines": {
+    "node": "^22.23.0 || ^24.22.0 || ^26.12.0"
+  },
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "logs": "wrangler tail",
-    "trigger": "wrangler dev --test-scheduled",
-    "setup": "npm run kv:create && echo 'Now run: npm run secrets'",
-    "kv:create": "wrangler kv namespace create HN_STORIES",
-    "secrets": "echo 'Run: wrangler secret put TELEGRAM_BOT_TOKEN' && echo 'Run: wrangler secret put TELEGRAM_CHAT_ID' && echo 'Run: wrangler secret put TELEGRAM_WEBHOOK_SECRET'",
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "logs": "cf observability tail --worker \"$(node --input-type=module -e 'import config from \"./cloudflare.config.ts\"; process.stdout.write(config.worker.name)')\"",
+    "trigger": "npm run test:scheduled --",
+    "setup": "npm run kv:create && echo 'Set the returned ID in cloudflare.config.ts, then run: npm run secrets'",
+    "kv:create": "cf kv namespaces create --title HN_STORIES",
+    "secret:put": "cf workers secrets update",
+    "secrets": "echo 'Run: npm run secret:put -- TELEGRAM_BOT_TOKEN' && echo 'Run: npm run secret:put -- TELEGRAM_CHAT_ID' && echo 'Run: npm run secret:put -- TELEGRAM_WEBHOOK_SECRET'",
     "test": "node --test tests/*.test.cjs",
-    "test:scheduled": "wrangler dev --test-scheduled",
+    "test:scheduled": "cf dev",
     "telegram:setup": "node scripts/setup-telegram.mjs",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck"
@@ -26,8 +32,10 @@
   "author": "",
   "license": "ISC",
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20260218.0",
+    "@cloudflare/vite-plugin": "^2.0.1",
+    "@cloudflare/workers-types": "^5.20261116.1",
+    "cf": "^1.0.0",
     "typescript": "^5.9.3",
-    "wrangler": "^4.66.0"
+    "vite": "^8.4.2"
   }
 }

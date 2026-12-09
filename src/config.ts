@@ -7,13 +7,13 @@ export function getConfig(env: Env): Config {
 
   if (!telegramBotToken || telegramBotToken.trim() === '') {
     throw new Error(
-      'TELEGRAM_BOT_TOKEN is required. Please set it via: wrangler secret put TELEGRAM_BOT_TOKEN'
+      'TELEGRAM_BOT_TOKEN is required. Please set it via: npm run secret:put -- TELEGRAM_BOT_TOKEN'
     );
   }
 
   if (!telegramChatId || telegramChatId.trim() === '') {
     throw new Error(
-      'TELEGRAM_CHAT_ID is required. Please set it via: wrangler secret put TELEGRAM_CHAT_ID'
+      'TELEGRAM_CHAT_ID is required. Please set it via: npm run secret:put -- TELEGRAM_CHAT_ID'
     );
   }
 

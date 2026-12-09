@@ -1,4 +1,4 @@
-import commandText from '../commands.txt';
+import commandText from '../commands.txt?raw';
 import type { Env } from './types';
 
 type Command = { command: string; description: string };

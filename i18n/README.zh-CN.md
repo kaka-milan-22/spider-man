@@ -100,7 +100,7 @@ US 10Y
 
 `/stocks`、`/oil`、`/market`、`/calendar` 每次使用 `cache: 'no-store'` 重新请求，不用旧行情或旧日程兜底。
 单个来源失败会明确提示，其他结果照常返回。重新请求不代表上游没有延迟，也不代表每周发布的数据是实时价格。
-Wrangler 配置中的 `cache_option_enabled` 用于在现有 compatibility date 下支持该 fetch 选项。
+`cloudflare.config.ts` 中的 `cache_option_enabled` 用于在现有 compatibility date 下支持该 fetch 选项。
 
 ## 经济日程
 
@@ -132,32 +132,28 @@ KV 在并发时可能稍有延迟。缓存命中的命令会注明，不能据�
 | `POST /trigger` | 使用相同 Secret；强制生成最新市场简报并发到目标群 |
 
 Secret 缺失或错误时拒绝受保护的 HTTP 请求。Cron 在内部执行，不使用该 header。
-配置保留 `preview_urls = false`，避免旧版本通过 version preview URL 提供额外入口。
+配置保留 `previewUrls: false`，避免旧版本通过 version preview URL 提供额外入口。
 
 ## 配置与部署
 
-使用兼容已安装 Wrangler 版本的 Node.js 20+、npm、Cloudflare 账号，以及从 [@BotFather](https://t.me/botfather) 创建的 Telegram bot。
+使用 Node.js 24.22+ LTS、npm、Cloudflare 账号，以及从 [@BotFather](https://t.me/botfather) 创建的 Telegram bot。Cloudflare CLI 1.0 通过 Vite 和 Cloudflare Vite plugin 运行本地开发与构建。
 将 bot 加入目标群并取得数字 group ID。对于尚未注册 Webhook 的新 bot，可以在群内发命令后，通过 Telegram `getUpdates` API 获取 ID；不要把 bot token 放进浏览器 URL 或日志。
 
-**新安装**时复制 `wrangler.toml.example` 为 `wrangler.toml`；更新已有部署时保留现有配置。
-填写 Worker 名称、必要时指定 Cloudflare `account_id`，并设置 KV binding ID。开发时使用独立 preview KV namespace。
+**新安装**时把 `cloudflare.config.example.ts` 复制为 `cloudflare.config.ts`，填写 Worker 名称和 `BRIEF_BASE_URL`，必要时指定 `accountId`。已有部署保留现有配置和 KV ID。默认本地开发使用本地 KV。
 
 ```bash
 npm install
-npx wrangler login
-npm run kv:create
-npx wrangler kv namespace create HN_STORIES --preview
+npx cf auth login
+npm run kv:create    # 仅在新安装时执行
 ```
 
-Worker 尚不存在时先执行一次 `npm run deploy` 创建，再通过 Wrangler 保存 Secrets：
+将返回的 namespace ID 填入 `HN_STORIES`。首次部署时通过 secret manager 准备一个包含 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`、`TELEGRAM_WEBHOOK_SECRET` 的 dotenv 或 JSON 文件，再执行：
 
 ```bash
-npx wrangler secret put TELEGRAM_BOT_TOKEN
-npx wrangler secret put TELEGRAM_CHAT_ID
-npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
-# 仅 /exrate 必需：
-npx wrangler secret put CURRENCY_API_KEY
+npm run deploy -- --secrets-file /path/to/worker-secrets
 ```
+
+后续部署会沿用已有 Worker Secrets。通过 `npm run secret:put -- TELEGRAM_BOT_TOKEN` 更新单个 Secret。单独配置汇率功能时运行 `npm run secret:put -- CURRENCY_API_KEY`。
 
 Webhook Secret 使用随机生成的 32–256 位字符串，仅包含字母、数字、下划线或连字符。
 通过 secret manager 向设置进程注入同一组 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` 和 `TELEGRAM_WEBHOOK_SECRET`，执行：
@@ -210,20 +206,20 @@ crons = ["30 2 * * *", "0 3 * * *"] # 10:30 和 11:00 UTC+8
 
 ```bash
 npm run dev             # 本地 Worker server
-npm run test:scheduled  # 启动暴露 /__scheduled 的本地 cron 测试服务
+npm run test:scheduled  # 启动支持 Cron Triggers 的本地 server
 npm run typecheck       # TypeScript 检查
 npm test                # 离线回归测试
-npm run logs            # 实时日志；request headers 按敏感信息处理
+npm run logs            # 通过 Workers Logs 查看实时日志
 npm run deploy          # 部署 Worker 代码和配置的 cron
 npm run telegram:setup  # 更新 Webhook 和命令菜单
 ```
 
-`npm run trigger` 是本地 scheduled development 的别名，不会触发 production。通过 `/__scheduled?cron=30+2+*+*+*` 测试 HN，通过 `/__scheduled?cron=0+3+*+*+*` 测试市场简报。
+`npm run trigger` 是本地 scheduled development 的别名，不会触发 production。在 Local Explorer（`/cdn-cgi/local/explorer`）选择 Cron Triggers，或请求 `/cdn-cgi/local/scheduled?cron=30+2+*+*+*` 测试 HN、`/cdn-cgi/local/scheduled?cron=0+3+*+*+*` 测试市场简报。
 `sync.sh` 验证后部署；`deploy.sh` 安装依赖、验证后部署。两者均不自动运行菜单设置，因为设置脚本需要独立注入凭据。
 
 仅维护菜单时，也可通过 `POST /admin/commands/sync?language=zh`（支持空值、`en`、`zh`），在 `X-Telegram-Bot-Api-Secret-Token` header 使用临时 `COMMAND_SYNC_TOKEN`。接口同步并读回验证目标群、管理员和 owner 的菜单，不修改 Webhook。完成后删除该临时 Secret；Secret 不存在时接口拒绝请求。
 
-生产域名为 `https://econ.kakacn.com`，Custom Domain 已写入 `wrangler.toml`。简报链接与 Telegram Webhook 使用该域名；`workers_dev = false` 和 `preview_urls = false` 关闭默认入口与 preview 入口。后续迁移可用临时 Token 保护的 `POST /admin/webhook/migrate`：保留 Webhook Secret 与待处理消息，读回确认新 URL，并向群里发送简报，验证后再关闭旧入口。
+生产域名为 `https://econ.kakacn.com`，Custom Domain 已写入 `cloudflare.config.ts`。简报链接与 Telegram Webhook 使用该域名；`workersDev: false` 和 `previewUrls: false` 关闭默认入口与 preview 入口。后续迁移可用临时 Token 保护的 `POST /admin/webhook/migrate`：保留 Webhook Secret 与待处理消息，读回确认新 URL，并向群里发送简报，验证后再关闭旧入口。
 
 ## 数据源与代码
 
