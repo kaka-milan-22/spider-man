@@ -10,7 +10,7 @@ async function call<T>(token: string, method: string, payload: unknown): Promise
   try {
     response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload), signal: AbortSignal.timeout(10000),
+      body: JSON.stringify(payload), redirect: 'error', signal: AbortSignal.timeout(10000),
     });
     data = await response.json() as typeof data;
   } catch { throw new Error(`Telegram ${method} request failed`); }

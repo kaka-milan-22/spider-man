@@ -48,7 +48,7 @@ export function parseCommand(update: TelegramUpdate): {
 export async function getWebhookStatus(botToken: string): Promise<WebhookStatus> {
   try {
     const response = await fetch(`${TELEGRAM_API_BASE}${botToken}/getWebhookInfo`, {
-      signal: AbortSignal.timeout(5000),
+      redirect: 'error', signal: AbortSignal.timeout(5000),
     });
     const data = await response.json() as { ok?: boolean; result?: {
       url?: string; pending_update_count?: number; last_error_date?: number; last_error_message?: string;
@@ -72,7 +72,7 @@ export async function getGroupOwnerId(botToken: string, chatId: string): Promise
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: chatId }),
-      signal: AbortSignal.timeout(5000),
+      redirect: 'error', signal: AbortSignal.timeout(5000),
     });
     const data = await response.json() as {
       ok: boolean;
@@ -142,26 +142,17 @@ export async function sendMessage(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(10000),
+      redirect: 'error', signal: AbortSignal.timeout(10000),
     });
 
     const data = (await response.json()) as TelegramResponse;
 
-    if (!data.ok) {
-      throw new TelegramAPIError(
-        `Telegram API error: ${data.description || 'Unknown error'}`,
-        data.error_code
-      );
+    if (!response.ok || data?.ok !== true) {
+      throw new TelegramAPIError(`Telegram sendMessage failed (HTTP ${response.status})`);
     }
   } catch (error) {
-    if (error instanceof TelegramAPIError) {
-      throw error;
-    }
-    throw new TelegramAPIError(
-      'Failed to send message to Telegram',
-      undefined,
-      error instanceof Error ? error : undefined
-    );
+    if (error instanceof TelegramAPIError) throw error;
+    throw new TelegramAPIError('Failed to send message to Telegram');
   }
 }
 

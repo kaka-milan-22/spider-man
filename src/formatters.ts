@@ -1,10 +1,11 @@
+import { escapeHtml } from './display';
 import { ProcessedStory, ArsArticle } from './types';
 
 export function formatStoryMessage(
   story: ProcessedStory,
   index: number
 ): string {
-  return `${index}. <a href="${story.url}">${escapeHtml(story.title)}</a>
+  return `${index}. ${newsLink(story.title, story.url)}
 🏆 ${story.score} points | 💬 ${story.commentCount} comments`;
 }
 
@@ -79,13 +80,15 @@ export function formatStoriesRange(
   return message;
 }
 
-function escapeHtml(text: string): string {
-  // Escape HTML special characters
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+function newsLink(title: string, rawUrl: string): string {
+  const label = escapeHtml(title);
+  try {
+    const url = new URL(rawUrl);
+    if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) {
+      return `<a href="${escapeHtml(url.href)}">${label}</a>`;
+    }
+  } catch { /* Render the title alone for malformed upstream URLs. */ }
+  return label;
 }
 
 export function formatArsArticles(articles: ArsArticle[]): string {
@@ -97,7 +100,7 @@ export function formatArsArticles(articles: ArsArticle[]): string {
 
   const articlesText = articles
     .map((article, index) => {
-      const title = `${index + 1}. <a href="${article.url}">${escapeHtml(article.title)}</a>`;
+      const title = `${index + 1}. ${newsLink(article.title, article.url)}`;
       const excerpt = article.excerpt ? `\n   📝 ${escapeHtml(article.excerpt.substring(0, 150))}${article.excerpt.length > 150 ? '...' : ''}` : '';
       const date = article.publishedAt ? `\n   📅 ${formatArsDate(article.publishedAt)}` : '';
       return title + excerpt + date;
@@ -111,7 +114,7 @@ export function formatArsArticles(articles: ArsArticle[]): string {
     const truncated = articles.slice(0, 7);
     const truncatedText = truncated
       .map((article, index) => {
-        const title = `${index + 1}. <a href="${article.url}">${escapeHtml(article.title)}</a>`;
+        const title = `${index + 1}. ${newsLink(article.title, article.url)}`;
         const excerpt = article.excerpt ? `\n   📝 ${escapeHtml(article.excerpt.substring(0, 100))}...` : '';
         return title + excerpt;
       })

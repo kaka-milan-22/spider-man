@@ -10,7 +10,7 @@ async function telegramCall(token, method, payload = {}) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15000),
+      redirect: 'error', signal: AbortSignal.timeout(15000),
     });
     data = await response.json();
   } catch {

@@ -15,19 +15,10 @@ export async function getArsTopStories(kv: KVNamespace): Promise<ArsArticle[]> {
 
     
     console.log('Fetching Ars Technica RSS feed...');
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
-    let response: Response;
-    try {
-      response = await fetch(ARS_RSS_URL, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; TelegramBot/1.0)',
-        },
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timeoutId);
-    }
+    const response = await fetch(ARS_RSS_URL, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; TelegramBot/1.0)' },
+      signal: AbortSignal.timeout(5000),
+    });
 
     if (!response.ok) {
       throw new ArsAPIError(`Failed to fetch RSS: ${response.status} ${response.statusText}`);

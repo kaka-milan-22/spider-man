@@ -283,13 +283,12 @@ async function handleCommand(
       return;
     }
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    console.error(`Error handling command ${command}:`, reason);
-    const truncated = reason.length > 3800 ? reason.slice(0, 3800) + '…' : reason;
+    const reason = error instanceof BriefSnapshotTimeoutError ? error.message : '请稍后重试';
+    console.error(`Error handling command ${command}`);
     try {
-      await reply(`❌ <b>${escapeHtml(command)}</b> 执行失败\n<code>${escapeHtml(truncated)}</code>`);
-    } catch (sendError) {
-      console.error('Failed to send error message:', sendError);
+      await reply(`❌ <b>${escapeHtml(command)}</b> 执行失败\n<code>${escapeHtml(reason)}</code>`);
+    } catch {
+      console.error('Failed to send error message');
     }
   }
 }

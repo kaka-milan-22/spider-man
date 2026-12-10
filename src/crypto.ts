@@ -42,7 +42,7 @@ async function fetchGecko(coins: Coin[], apiKey?: string): Promise<GeckoResult> 
     url.searchParams.set('include_last_updated_at', 'true');
     const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'SpiderManMarketBot/1.0' };
     if (apiKey?.trim()) headers['x-cg-demo-api-key'] = apiKey.trim();
-    const options: RequestInit & { cache: 'no-store' } = { headers, cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS) };
+    const options: RequestInit & { cache: 'no-store' } = { headers, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS) };
     const response = await fetch(url.toString(), options);
     if (!response.ok) {
       const delay = retryDelay(response, 500);

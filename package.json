@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "cf dev",
     "build": "cf build",
-    "deploy": "cf deploy",
+    "deploy": "npm run build && cf deploy",
     "logs": "cf observability tail --worker \"$(node --input-type=module -e 'import config from \"./cloudflare.config.ts\"; process.stdout.write(config.worker.name)')\"",
     "trigger": "npm run test:scheduled --",
     "setup": "npm run kv:create && echo 'Set the returned ID in cloudflare.config.ts, then run: npm run secrets'",

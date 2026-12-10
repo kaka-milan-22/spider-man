@@ -291,3 +291,31 @@ test('setup does not mutate Telegram settings if it cannot find the group owner'
   await assert.rejects(configureTelegram(env), /group owner/);
   assert.deepEqual(calls.map(call => call.method), ['getChatAdministrators']);
 });
+
+test('news links allow HTTP(S) and escape markup even for cached stories', () => {
+  const { formatStoryMessage, formatArsArticles } = require('../src/formatters.ts');
+  const entry = { title: '<title>', url: 'https://news.example/a?b=1&c=2' };
+  for (const format of [story => formatStoryMessage(story, 1), story => formatArsArticles([story])]) {
+    assert.match(format(entry), /href="https:\/\/news.example\/a\?b=1&amp;c=2">&lt;title&gt;<\/a>/);
+    for (const url of ['tg://example', 'https://user@news.example', 'missing origin']) {
+      assert.doesNotMatch(format({ ...entry, url }), /href=/);
+    }
+  }
+});
+
+test('Telegram send errors omit upstream text and token-bearing fetch causes', async () => {
+  const { sendMessage } = require('../src/telegram.ts');
+  mock.restoreAll();
+  for (const fail of [
+    () => Response.json({ ok: false, description: 'private-detail' }),
+    () => { throw new Error('private-detail'); },
+  ]) {
+    mock.method(globalThis, 'fetch', async (_, options) => {
+      assert.equal(options.redirect, 'error');
+      return fail();
+    });
+    await assert.rejects(sendMessage('test-token', '42', 'hello'), error =>
+      error.name === 'TelegramAPIError' && !error.cause && !error.message.includes('private-detail'));
+    mock.restoreAll();
+  }
+});

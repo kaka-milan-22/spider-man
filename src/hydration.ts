@@ -15,8 +15,8 @@ async function rpc(method: 'eth_call' | 'eth_getBlockByNumber', params: unknown[
     signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) throw new Error('Hydration RPC HTTP ' + response.status);
-  const data = await response.json() as { result?: unknown; error?: unknown };
-  if (data.error || data.result == null) throw new Error('Hydration RPC failed: ' + method);
+  const data = await response.json() as { jsonrpc?: unknown; id?: unknown; result?: unknown; error?: unknown } | null;
+  if (data?.jsonrpc !== '2.0' || data.id !== 1 || 'error' in data || data.result == null) throw new Error('Hydration RPC failed: ' + method);
   return data.result;
 }
 
@@ -52,7 +52,8 @@ async function liquidity(symbol: Symbol, block: string, basis: LiquidityBasis) {
 
 export async function snapshot(symbols: Symbol[], basis: LiquidityBasis = 'borrow-capped') {
   const block = await rpc('eth_getBlockByNumber', ['latest', false]) as { number: string; timestamp: string };
-  if (!/^0x[0-9a-f]+$/i.test(block.number) || !/^0x[0-9a-f]+$/i.test(block.timestamp)) throw new Error('Invalid block');
+  if (typeof block?.number !== 'string' || typeof block.timestamp !== 'string'
+    || !Number.isSafeInteger(Number(block.number)) || !/^0x[0-9a-f]+$/i.test(block.number) || !/^0x[0-9a-f]+$/i.test(block.timestamp)) throw new Error('Invalid block');
   const time = Number(block.timestamp) * 1000;
   if (Math.abs(Date.now() - time) > 180000) throw new Error('Stale Hydration RPC block');
   const rows = await Promise.all(symbols.map(async symbol => ({ symbol, amount: await liquidity(symbol, block.number, basis) })));

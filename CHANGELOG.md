@@ -1,5 +1,10 @@
 # Changelog
 
+## [2026-12-10]
+
+- Track the npm lockfile and require a successful production build before deployment.
+- Restrict credential-bearing requests and news links, sanitize command errors, validate Hydration RPC replies and apply the Ars RSS timeout through body consumption.
+
 ## [2026-11-19]
 
 ### Added

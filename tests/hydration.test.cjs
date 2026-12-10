@@ -28,7 +28,7 @@ test('quote shows the actual reserve balance even when Borrow Cap is lower', asy
   const fetchMock = t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
     const { method, params } = JSON.parse(body);
     if (method === 'eth_getBlockByNumber') {
-      return Response.json({ result: { number: block, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) } });
+      return Response.json({ jsonrpc: '2.0', id: 1, result: { number: block, timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) } });
     }
 
     const [{ to, data }, blockTag] = params;
@@ -40,14 +40,20 @@ test('quote shows the actual reserve balance even when Borrow Cap is lower', asy
       reserve[0] = (10_000n << 80n) | (decimals << 48n);
       reserve[8] = aToken;
       reserve[10] = 0x456n;
-      return Response.json({ result: encode(reserve) });
+      return Response.json({ jsonrpc: '2.0', id: 1, result: encode(reserve) });
     }
 
     assert.equal(data, '0x70a08231' + encode([aToken]).slice(2));
-    return Response.json({ result: encode([reserves[to.slice(-8)].balance]) });
+    return Response.json({ jsonrpc: '2.0', id: 1, result: encode([reserves[to.slice(-8)].balance]) });
   });
 
   const quote = await hydrationQuote();
   assert.match(quote, /Reserve Balance\n30,000 USDT\n0 USDC\n12.345 DOT\nBlock: 4660\nTime: .* \(UTC\+8\)/);
   assert.equal(fetchMock.mock.callCount(), 7);
+});
+
+test('rejects an unrelated RPC response before interpreting its result', async t => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ jsonrpc: '2.0', id: 2, result: {} }));
+  await assert.rejects(hydrationQuote(), /Hydration RPC failed: eth_getBlockByNumber/);
 });

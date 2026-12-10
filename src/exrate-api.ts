@@ -76,6 +76,8 @@ function normalizeRates(value: unknown): ExchangeRates | null {
   };
 }
 
+class ExchangeRateError extends Error {}
+
 async function readCachedRates(kv: KVNamespace): Promise<ExchangeRates | null> {
   try {
     const cached = await readCache(() => kv.get(CACHE_KEY, 'json'));
@@ -111,11 +113,11 @@ export async function fetchExchangeRates(
         // Some environments may require a user agent; keep minimal
         'User-Agent': 'HNTelegramBot/1.0',
       },
-      signal: AbortSignal.timeout(8000),
+      redirect: 'error', signal: AbortSignal.timeout(8000),
     });
 
     if (!resp.ok) {
-      throw new Error(`Currency API request failed: ${resp.status} ${resp.statusText}`);
+      throw new ExchangeRateError(`Currency API request failed: ${resp.status}`);
     }
 
     const data = (await resp.json()) as CurrencyApiResponse;
@@ -123,7 +125,7 @@ export async function fetchExchangeRates(
       ...Object.fromEntries(CURRENCIES.map(currency => [currency, data?.data?.[currency]?.value])),
       updatedAt: formatUpdatedAt(data?.meta?.last_updated_at),
     });
-    if (!rates) throw new Error('Currency API response is missing valid exchange rates');
+    if (!rates) throw new ExchangeRateError('Currency API response is missing valid exchange rates');
 
     await writeCache(() => kv.put(CACHE_KEY, JSON.stringify(rates), {
       expirationTtl: CACHE_TTL,
@@ -132,7 +134,8 @@ export async function fetchExchangeRates(
 
     return rates;
   } catch (error) {
-    console.error('Error fetching exchange rates:', error);
+    const reason = error instanceof ExchangeRateError ? error.message : 'Currency API request failed';
+    console.error(reason);
     
     const cached = options.forceRefresh ? null : await readCachedRates(kv);
     if (cached) {
@@ -140,7 +143,7 @@ export async function fetchExchangeRates(
       return cached;
     }
     
-    throw new Error(`Failed to fetch exchange rates: ${String(error)}`);
+    throw new Error(reason);
   }
 }
 

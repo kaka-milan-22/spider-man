@@ -13,11 +13,7 @@ if [ ! -f cloudflare.config.ts ]; then
     exit 1
 fi
 
-if [ -f package-lock.json ]; then
-    npm ci
-else
-    npm install
-fi
+npm ci --ignore-scripts
 
 npm run typecheck
 npm test

@@ -145,7 +145,7 @@ Add the bot to the target group and obtain its numeric group ID. For a new bot w
 For a **new installation**, copy `cloudflare.config.example.ts` to `cloudflare.config.ts`. Set your Worker name, `BRIEF_BASE_URL`, and Cloudflare `accountId` if needed. For an existing deployment, keep its configuration and KV ID. Local development uses local KV by default.
 
 ```bash
-npm install
+npm ci --ignore-scripts
 npx cf auth login
 npm run kv:create    # New installations only
 ```
@@ -220,6 +220,8 @@ npm run telegram:setup  # Configure Webhook and command menus
 ```
 
 `npm run trigger` is an alias for scheduled local development; it does not invoke production. Use Cron Triggers in Local Explorer (`/cdn-cgi/local/explorer`) or request `/cdn-cgi/local/scheduled?cron=30+2+*+*+*` for HN and `/cdn-cgi/local/scheduled?cron=0+3+*+*+*` for the market brief.
+`npm run deploy` first runs the production build and stops if it fails.
+
 `sync.sh` validates and deploys, and `deploy.sh` installs dependencies, validates and deploys. Neither runs menu setup automatically because it requires the setup-process credentials.
 
 Menu-only maintenance can also use `POST /admin/commands/sync?language=zh` (languages: empty, `en`, `zh`) with a temporary `COMMAND_SYNC_TOKEN` in `X-Telegram-Bot-Api-Secret-Token`. It updates and verifies group, administrator and owner menus without changing the Webhook. Remove the temporary Secret after use; the endpoint rejects requests when it is absent.

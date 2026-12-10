@@ -29,7 +29,7 @@ export async function lookupCoin(input = '', options: { coinGeckoApiKey?: string
       const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'SpiderManMarketBot/1.0' };
       if (options.coinGeckoApiKey?.trim()) headers['x-cg-demo-api-key'] = options.coinGeckoApiKey.trim();
       const requestOptions: RequestInit & { cache: 'no-store' } = {
-        headers, cache: 'no-store', signal: AbortSignal.timeout(4000),
+        headers, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(4000),
       };
       const response = await fetch(url.toString(), requestOptions);
       if (!response.ok) return { status: 'unavailable' };

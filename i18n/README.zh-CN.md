@@ -142,7 +142,7 @@ Secret 缺失或错误时拒绝受保护的 HTTP 请求。Cron 在内部执行�
 **新安装**时把 `cloudflare.config.example.ts` 复制为 `cloudflare.config.ts`，填写 Worker 名称和 `BRIEF_BASE_URL`，必要时指定 `accountId`。已有部署保留现有配置和 KV ID。默认本地开发使用本地 KV。
 
 ```bash
-npm install
+npm ci --ignore-scripts
 npx cf auth login
 npm run kv:create    # 仅在新安装时执行
 ```
@@ -215,6 +215,8 @@ npm run telegram:setup  # 更新 Webhook 和命令菜单
 ```
 
 `npm run trigger` 是本地 scheduled development 的别名，不会触发 production。在 Local Explorer（`/cdn-cgi/local/explorer`）选择 Cron Triggers，或请求 `/cdn-cgi/local/scheduled?cron=30+2+*+*+*` 测试 HN、`/cdn-cgi/local/scheduled?cron=0+3+*+*+*` 测试市场简报。
+`npm run deploy` 先运行 production build，构建失败即终止。
+
 `sync.sh` 验证后部署；`deploy.sh` 安装依赖、验证后部署。两者均不自动运行菜单设置，因为设置脚本需要独立注入凭据。
 
 仅维护菜单时，也可通过 `POST /admin/commands/sync?language=zh`（支持空值、`en`、`zh`），在 `X-Telegram-Bot-Api-Secret-Token` header 使用临时 `COMMAND_SYNC_TOKEN`。接口同步并读回验证目标群、管理员和 owner 的菜单，不修改 Webhook。完成后删除该临时 Secret；Secret 不存在时接口拒绝请求。
