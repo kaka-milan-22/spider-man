@@ -225,20 +225,17 @@ async function handleCommand(
       return;
     }
 
-    if (command === '/stocks') {
-      const prices = await observe(env.HN_STORIES, 'stocks', () => fetchStockPrices(true), quoteAvailability);
+    if (command === '/stocks' || command === '/market') {
+      const market = command === '/market';
+      const fetchPrices = market ? fetchMarketOverview : fetchStockPrices;
+      const format = market ? formatMarketOverview : formatStockPrices;
+      const prices = await observe(env.HN_STORIES, market ? 'market' : 'stocks', () => fetchPrices(true), quoteAvailability);
       if (!prices.some(q => q.price !== null)) {
-        await reply(formatStockPrices(prices));
+        await reply(format(prices));
         return;
       }
       const trends = new Map(prices.map(q => [q.symbol, q.trend || []]));
-      await sendCards(prices, trends, () => formatStockPrices(prices));
-      return;
-    }
-
-    if (command === '/market') {
-      const prices = await observe(env.HN_STORIES, 'market', fetchMarketOverview, quoteAvailability);
-      await reply(formatMarketOverview(prices));
+      await sendCards(prices, trends, () => format(prices));
       return;
     }
 

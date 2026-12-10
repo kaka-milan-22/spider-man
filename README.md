@@ -79,7 +79,7 @@ The publication date is shown, with a warning when it is at least 14 days old. T
 
 ### Market overview
 
-`/market` uses `^GSPC`, `^IXIC`, `DX-Y.NYB`, `^TNX` and `^VIX`.
+`/market` sends one photo with a single 24-hour snapshot link. The five cards display 5-minute session charts and link to their Yahoo Finance pages. The command uses `^GSPC`, `^IXIC`, `DX-Y.NYB`, `^TNX` and `^VIX`.
 Index values are points, not USD amounts. Yahoo's `^TNX` already represents a percentage; its change is displayed in basis points (**1 bp = 0.01 percentage point**).
 
 The mobile layout uses three lines per instrument: a bold name, value plus change, then the source timestamp. Groups are separated by a blank line; UTC+8 is stated once at the top. Values are not padded into wide columns.

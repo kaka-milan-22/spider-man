@@ -33,3 +33,19 @@ test('yield changes use basis points, not relative percent or multiplied yields'
   assert.doesNotMatch(text, /42.50|5.56%/);
   assert.match(formatMarketOverview([{ symbol: '^TNX', price: 4.25, changePercent: null, updatedAt: 1792180800 }]), /变化暂无/);
 });
+
+test('market snapshot links to each index and displays Treasury changes in basis points', () => {
+  const { renderQuotePage } = require('../src/crypto-card.ts');
+  const prices = [
+    { symbol: '^GSPC', price: 5500, changePercent: 1, updatedAt: 1792180800 },
+    { symbol: '^TNX', price: 4.25, previousClose: 4.5, changePercent: -5.5555, updatedAt: 1792180800 },
+  ];
+  const html = renderQuotePage(prices, new Map([['^GSPC', [5450, 5500]], ['^TNX', [4.5, 4.25]]]), Date.now());
+  assert.match(html, /<title>市场概览<\/title>/);
+  assert.match(html, /S&amp;P 500/);
+  assert.doesNotMatch(html, /<span>\^(GSPC|TNX)<\/span>/);
+  assert.match(html, /5,500\.00<\/b><em>\+1\.00%/);
+  assert.match(html, /4\.250%<\/b><em>-25\.0 bp/);
+  assert.match(html, /href="https:\/\/finance.yahoo.com\/quote\/%5ETNX\/"/);
+  assert.doesNotMatch(html, /USD 报价|\$5,500/);
+});

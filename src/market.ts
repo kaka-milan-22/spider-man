@@ -2,15 +2,20 @@ import { fetchYahooQuote, type MarketQuote } from './yahoo-finance';
 import { displayTime, escapeHtml } from './display';
 
 export const MARKET_INSTRUMENTS = [
-  { symbol: '^GSPC', label: 'S&P 500' },
-  { symbol: '^IXIC', label: 'Nasdaq' },
-  { symbol: 'DX-Y.NYB', label: 'DXY' },
-  { symbol: '^TNX', label: 'US 10Y' },
-  { symbol: '^VIX', label: 'VIX' },
+  { symbol: '^GSPC', label: 'S&P 500', badge: '500' },
+  { symbol: '^IXIC', label: 'Nasdaq', badge: 'NQ' },
+  { symbol: 'DX-Y.NYB', label: 'DXY', badge: 'DX' },
+  { symbol: '^TNX', label: 'US 10Y', badge: '10Y' },
+  { symbol: '^VIX', label: 'VIX', badge: 'VIX' },
 ] as const;
 
-export async function fetchMarketOverview(): Promise<MarketQuote[]> {
-  return Promise.all(MARKET_INSTRUMENTS.map(item => fetchYahooQuote(item.symbol)));
+export async function fetchMarketOverview(intraday = false): Promise<MarketQuote[]> {
+  return Promise.all(MARKET_INSTRUMENTS.map(item => fetchYahooQuote(item.symbol, intraday)));
+}
+
+export function marketChange(quote: MarketQuote): number | null {
+  if (quote.symbol !== '^TNX') return quote.changePercent;
+  return quote.price === null || quote.previousClose == null ? null : (quote.price - quote.previousClose) * 100;
 }
 
 export function formatMarketOverview(quotes: MarketQuote[]): string {
@@ -27,9 +32,7 @@ export function formatMarketOverview(quotes: MarketQuote[]): string {
       minimumFractionDigits: yieldQuote ? 3 : 2, maximumFractionDigits: yieldQuote ? 3 : 2,
     }) + (yieldQuote ? '%' : '');
     // Yahoo ^TNX is already in percent. A 0.01 percentage-point move is 1 bp.
-    const change = yieldQuote
-      ? quote.previousClose == null ? null : (quote.price - quote.previousClose) * 100
-      : quote.changePercent;
+    const change = marketChange(quote);
     const changeText = change === null ? '变化暂无'
       : `${change >= 0 ? '🟢 +' : '🔴 '}${change.toFixed(yieldQuote ? 1 : 2)}${yieldQuote ? ' bp' : '%'}`;
     lines.push(`<code>${value}</code>  ${changeText}`);

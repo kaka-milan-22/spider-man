@@ -1,5 +1,6 @@
 import { CRYPTO_SYMBOLS, type CryptoPrice } from './crypto';
 import { escapeHtml, displayTime } from './display';
+import { MARKET_INSTRUMENTS, marketChange } from './market';
 import type { StockPrice } from './stocks';
 import { STOCK_LOGOS } from './stock-logos';
 import { CRYPTO_LOGOS } from './crypto-logos';
@@ -18,6 +19,9 @@ const stockNames: Record<string, string> = {
 export function cardDetails(quote: CardQuote) {
   const symbol = quote.symbol;
   if ('changePercent' in quote) {
+    const market = MARKET_INSTRUMENTS.find(item => item.symbol === symbol);
+    if (market) return { symbol, id: symbol, name: market.label, badge: market.badge, logo: '',
+      url: 'https://finance.yahoo.com/quote/' + encodeURIComponent(symbol) + '/', change: marketChange(quote) };
     if (!Object.hasOwn(stockNames, symbol)) return;
     return { symbol, id: symbol, name: stockNames[symbol], logo: STOCK_LOGOS[symbol],
       url: 'https://finance.yahoo.com/quote/' + symbol + '/', change: quote.changePercent };
@@ -25,6 +29,22 @@ export function cardDetails(quote: CardQuote) {
   const coin = CRYPTO_SYMBOLS.find(c => c.symbol === symbol);
   if (coin) return { ...coin, name: coinNames[symbol], logo: CRYPTO_LOGOS[symbol], change: quote.change24h,
     url: 'https://www.coingecko.com/en/coins/' + coin.id };
+}
+
+export function marketCards(prices: CardQuote[]) {
+  return prices.some(q => MARKET_INSTRUMENTS.some(item => item.symbol === q.symbol));
+}
+
+export function formatCardValues(quote: CardQuote, details: NonNullable<ReturnType<typeof cardDetails>>, missing: string) {
+  const value = quote.price;
+  const yieldQuote = quote.symbol === '^TNX';
+  const digits = yieldQuote ? 3 : !details.badge && value !== null && value < 0.01 ? 4 : 2;
+  const price = value === null ? missing : (details.badge ? '' : '$') + value.toLocaleString('en-US', {
+    minimumFractionDigits: digits, maximumFractionDigits: digits,
+  }) + (yieldQuote ? '%' : '');
+  const change = details.change;
+  const delta = change === null ? null : (change > 0 ? '+' : '') + change.toFixed(yieldQuote ? 1 : 2) + (yieldQuote ? ' bp' : '%');
+  return {price, delta};
 }
 
 export function stockQuoteTime(prices: CardQuote[]): string {
@@ -94,6 +114,7 @@ export function drawTrend(values: number[], id: string, label = '近 7 天走势
 export const QUOTE_CARD_CSS = `
   .card{--accent:#a1a4aa;display:grid;grid-template-columns:48px auto minmax(40px,1fr);gap:10px;align-items:center;margin:12px 0;padding:13px 0 13px 16px;text-decoration:none;color:inherit;border:1px solid #37383c;background:#191a1c;border-radius:16px;overflow:hidden}
   .card.up{--accent:#19b785}.card.down{--accent:#ec737a}.card:hover,.card:focus-visible{background:#242529;border-color:#626369}.card:focus-visible{outline:2px solid #aabcc8;outline-offset:2px}
+  .market-badge{display:grid;place-items:center;aspect-ratio:1;border-radius:50%;background:#313943;color:#dae3ec;font:bold 16px sans-serif}
   .card img{display:block;border-radius:50%;object-fit:contain}.quote strong{display:block;font-size:21px;letter-spacing:-.025em;margin-bottom:2px}
   .details{display:flex;align-items:baseline;gap:6px;white-space:nowrap;font-variant-numeric:tabular-nums;font-size:17px}.details span{color:#a4a5a8}.details b{font-weight:650}.details em{font-style:normal;color:var(--accent)}
   .trend{height:54px;display:grid;align-items:center;color:var(--accent);min-width:0}.trend svg{display:block;width:100%;height:100%}.card .missing{color:#909399;text-align:center;font-size:12px}
@@ -110,22 +131,21 @@ export function renderQuoteCards(prices: CardQuote[], trends: Map<string, number
     const timeLabel = briefTime !== undefined ? `<small class="quote-time">${quoteTime}</small>` : '';
     const change = coin.change;
     const direction = change === null || change === 0 ? 'flat' : change > 0 ? 'up' : 'down';
-    const price = quote.price === null ? '暂无报价' : quote.price.toLocaleString('en-US', {
-      style: 'currency', currency: 'USD', minimumFractionDigits: quote.price < 0.01 ? 4 : 2, maximumFractionDigits: quote.price < 0.01 ? 4 : 2,
-    });
-    const delta = change === null ? '—' : (change > 0 ? '+' : '') + change.toFixed(2) + '%';
+    const {price, delta} = formatCardValues(quote, coin, '暂无报价');
     return `<a class="card ${direction}" href="${coin.url}">
-      <img src="${coin.logo}" width="48" height="48" alt="">
-      <div class="quote"><strong>${coin.name}</strong><div class="details"><span>${coin.symbol}</span><b>${price}</b><em>${delta}</em></div>${timeLabel}</div>
+      ${coin.badge ? `<span class="market-badge" aria-hidden="true">${coin.badge}</span>` : `<img src="${coin.logo}" width="48" height="48" alt="">`}
+      <div class="quote"><strong>${escapeHtml(coin.name)}</strong><div class="details">${coin.badge ? '' : `<span>${coin.symbol}</span>`}<b>${price}</b><em>${delta ?? '—'}</em></div>${timeLabel}</div>
       <div class="trend">${drawTrend(trends.get(coin.id) || [], coin.symbol, stocks ? '常规交易时段走势' : '近 7 天走势')}</div></a>`;
   }).join('');
 }
 
 export function renderQuotePage(prices: CardQuote[], trends: Map<string, number[]>, timestamp: number): string {
   const stocks = prices.some(q => 'changePercent' in q);
-  const title = stocks ? '股票行情' : '加密货币行情';
+  const market = marketCards(prices);
+  const title = market ? '市场概览' : stocks ? '股票行情' : '加密货币行情';
   const period = stocks ? '较前收盘 · 常规交易时段走势' : '24h 涨跌 · 7 天走势';
   const footer = stocks ? '报价 ' + stockQuoteTime(prices) + ' · Yahoo Finance' : displayTime(timestamp) + ' UTC+8 · CoinGecko / Coinbase';
+  const subtitle = market ? '指数点位 · US 10Y 收益率 · 较前收盘变化（1 bp = 0.01 个百分点）' : 'USD 报价 · ' + period;
   const cards = renderQuoteCards(prices, trends);
   return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>${title}</title><style>
@@ -134,5 +154,5 @@ export function renderQuotePage(prices: CardQuote[], trends: Map<string, number[
   header p,footer{color:#a1a3a7;font-size:12px;margin:0}footer{padding:14px 2px}
   @media(max-width:500px){main{padding:18px 9px}}
   ${QUOTE_CARD_CSS}
-  </style><main><header><h1>${title}</h1><p>USD 报价 · ${period}</p></header>${cards}<footer>${footer}</footer></main></html>`;
+  </style><main><header><h1>${title}</h1><p>${subtitle}</p></header>${cards}<footer>${footer}</footer></main></html>`;
 }

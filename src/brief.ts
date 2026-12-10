@@ -4,7 +4,7 @@ import { getConfig } from './config';
 import { displayTime, escapeHtml } from './display';
 import { CRYPTO_SYMBOLS, fetchCryptoPrices, type CryptoPrice } from './crypto';
 import { STOCK_SYMBOLS, fetchStockPrices } from './stocks';
-import { fetchMarketOverview, MARKET_INSTRUMENTS } from './market';
+import { fetchMarketOverview } from './market';
 import { fetchOilPrices, type OilPrices } from './oil';
 import { fetchCalendar, CALENDAR_SOURCES, type CalendarResult } from './calendar';
 import { fetchExchangeRates, type ExchangeRates } from './exrate-api';
@@ -16,7 +16,7 @@ import { fetchCryptoTrends, QUOTE_CARD_CSS, renderQuoteCards } from './crypto-ca
 export const BRIEF_TTL = 86400;
 export const BRIEF_RETENTION_TTL = 7 * 86400;
 // Refresh the latest report after the card layout change; historical snapshots stay readable.
-export const BRIEF_LATEST_KEY = 'brief:v3:latest';
+export const BRIEF_LATEST_KEY = 'brief:v5:latest';
 export const BRIEF_REPORT_PREFIX = 'brief:v1:report:';
 const BRIEF_SNAPSHOT_WRITE_TIMEOUT_MS = 10_000;
 
@@ -81,14 +81,8 @@ const missing = '<p class="muted">本次数据获取失败，暂无数据。</p>
 
 export function renderBrief(data: BriefData, generatedAt: number): string {
   const timestamp = displayTime(generatedAt);
-  const market = data.market ? `<div class="market-grid">${MARKET_INSTRUMENTS.map(({ symbol, label }) => {
-    const quote = data.market!.find(q => q.symbol === symbol);
-    const yieldQuote = symbol === '^TNX';
-    const delta = yieldQuote
-      ? quote?.price != null && quote.previousClose != null ? (quote.price - quote.previousClose) * 100 : null
-      : quote?.changePercent;
-    return `<div class="metric"><div class="metric-label">${label}</div><div class="metric-value">${number(quote?.price, yieldQuote ? 3 : 2)}${yieldQuote && quote?.price != null ? '%' : ''}</div><div>${change(delta, yieldQuote ? ' bp' : '%')}</div><div class="time">${time(quote?.updatedAt)}</div></div>`;
-  }).join('')}</div><p class="footnote">变化相对前收盘。US 10Y 为收益率，1 bp = 0.01 个百分点。来源：Yahoo Finance，报价可能延迟。</p>` : missing;
+  const market = data.market ? renderQuoteCards(data.market, new Map(data.market.map(q => [q.symbol, q.trend || []])), generatedAt)
+    + '<p class="footnote">变化相对前收盘。US 10Y 为收益率，1 bp = 0.01 个百分点。来源：Yahoo Finance，报价可能延迟。</p>' : missing;
   const crypto = data.crypto ? renderQuoteCards(data.crypto, data.cryptoTrends || new Map(), generatedAt)
     + '<p class="footnote">CoinGecko 聚合 USD 行情为主，Coinbase USD 报价为备用；不同来源的数值可能略有差异。PAXG 为 PAX Gold，价格单位为 USD / token。每个币种合计最多尝试 3 次，失败显示“暂无报价”，不使用旧价格兜底。</p>' : missing;
   const stocks = data.stocks ? renderQuoteCards(data.stocks, new Map(data.stocks.map(q => [q.symbol, q.trend || []])), generatedAt)
@@ -120,7 +114,7 @@ export function renderBrief(data: BriefData, generatedAt: number): string {
   }
   const bodies = { market, crypto, stocks, exrate: rates, oil, calendar };
   const notes = {
-    market: '指数点位与 US Treasury yield', crypto: 'USD 报价 · 24h 涨跌 · 7 天走势', stocks: 'USD / 股 · 相对前收盘涨跌 · 常规交易时段走势',
+    market: '指数点位与 US Treasury yield · 5 分钟走势', crypto: 'USD 报价 · 24h 涨跌 · 7 天走势', stocks: 'USD / 股 · 相对前收盘涨跌 · 常规交易时段走势',
     exrate: '1 USD 可兑换的对应货币金额', oil: '国际 Futures 与 Metro Manila / NCR 参考价', calendar: '未来 7 天',
   };
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><meta name="robots" content="noindex,nofollow"><title>每日市场简报 · ${timestamp}</title><style>${BRIEF_CSS}
@@ -148,7 +142,7 @@ async function fetchData(env: Env): Promise<BriefData> {
   };
   // A newly generated brief always requests upstream data, including currency rates.
   const [market, crypto, stocks, exrate, oil, calendar, cryptoTrends] = await Promise.all([
-    safe('market', fetchMarketOverview), safe('crypto', () => fetchCryptoPrices({ coinGeckoApiKey: env.COINGECKO_API_KEY })), safe('stocks', () => fetchStockPrices(true)),
+    safe('market', () => fetchMarketOverview(true)), safe('crypto', () => fetchCryptoPrices({ coinGeckoApiKey: env.COINGECKO_API_KEY })), safe('stocks', () => fetchStockPrices(true)),
     safe('exrate', () => {
       if (!env.CURRENCY_API_KEY?.trim()) throw new Error('Missing Currency API key');
       return fetchExchangeRates(env.CURRENCY_API_KEY.trim(), env.HN_STORIES, { forceRefresh: true });

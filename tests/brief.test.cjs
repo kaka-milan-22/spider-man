@@ -66,7 +66,11 @@ test('manual generation caches one immutable report for 24 hours and subsequent 
   assert.ok(s.writes.filter(w => w.key === BRIEF_LATEST_KEY).every(w => w.options.expirationTtl === 86400));
   assert.equal(s.records.get(BRIEF_LATEST_KEY), first.id);
   assert.match(first.html, /部分|不完整/);
-  assert.equal((first.html.match(/<a class="card /g) || []).length, 21);
+  assert.equal((first.html.match(/<a class="card /g) || []).length, 26);
+  const market = first.html.match(/<section id="market">([\s\S]*?)<\/section>/)[1];
+  assert.equal((market.match(/<svg /g) || []).length, 5);
+  assert.match(market, /%5ETNX\/"/);
+  assert.match(market, /101\.000%<\/b><em>\+100\.0 bp/);
   assert.match(first.html, /id="fill-BTC"/);
   assert.match(first.html, /id="fill-AAPL"/);
 });
