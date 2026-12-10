@@ -39,6 +39,7 @@ for (const stalled of ['get', 'put']) {
     };
     mock.method(globalThis, 'fetch', async (input, options) => {
       const url = String(input);
+      if (url.endsWith('/sendPhoto')) { sent.push({ text: options.body.get('caption') || '' }); return Response.json({ ok: true }); }
       if (url.endsWith('/sendMessage')) { sent.push(JSON.parse(options.body)); return Response.json({ ok: true }); }
       if (url.endsWith('/getChatAdministrators')) return Response.json({ ok: true, result: [{ status: 'creator', user: { id: 42 } }] });
       if (url.endsWith('/getWebhookInfo')) return Response.json({ ok: true, result: { url: 'https://worker.example/webhook', pending_update_count: 0 } });

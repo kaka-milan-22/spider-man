@@ -5,6 +5,7 @@ export interface MarketQuote {
   price: number | null;
   changePercent: number | null;
   updatedAt: number | null;
+  trend?: number[];
   previousClose?: number | null;
   error?: string;
 }
@@ -13,6 +14,7 @@ interface ChartResponse {
   chart?: {
     error?: unknown;
     result?: Array<{
+      indicators?: { quote?: Array<{ close?: unknown }> };
       meta?: {
         symbol?: unknown;
         currency?: unknown;
@@ -28,13 +30,13 @@ function positiveNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
-export async function fetchYahooQuote(symbol: string): Promise<MarketQuote> {
+export async function fetchYahooQuote(symbol: string, intraday = false): Promise<MarketQuote> {
   const unavailable: MarketQuote = { symbol, price: null, changePercent: null, updatedAt: null };
   try {
     // range=1d makes chartPreviousClose the previous session's close.
     // Fetch every command anew; never read/write KV or reuse an old quote on error.
     const url = new URL(`${YAHOO_CHART_API}/${encodeURIComponent(symbol)}`);
-    url.searchParams.set('interval', '1d');
+    url.searchParams.set('interval', intraday ? '5m' : '1d');
     url.searchParams.set('range', '1d');
     // The stable Workers types omit cache, which is enabled by our compatibility flag.
     const options: RequestInit & { cache: 'no-store' } = {
@@ -71,7 +73,9 @@ export async function fetchYahooQuote(symbol: string): Promise<MarketQuote> {
 
     const change = positiveNumber(meta.chartPreviousClose)
       ? (meta.regularMarketPrice / meta.chartPreviousClose - 1) * 100 : null;
+    const closes = data.chart?.result?.[0]?.indicators?.quote?.[0]?.close;
     return {
+      ...(intraday && Array.isArray(closes) ? { trend: closes.filter(positiveNumber) } : {}),
       symbol,
       price: meta.regularMarketPrice,
       changePercent: change !== null && Number.isFinite(change) ? change : null,

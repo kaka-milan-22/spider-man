@@ -156,6 +156,23 @@ export async function sendMessage(
   }
 }
 
+export async function sendQuotePhoto(botToken: string, chatId: string, photo: Blob, page?: string): Promise<void> {
+  const form = new FormData();
+  form.set('chat_id', chatId);
+  form.set('photo', photo, 'crypto-quotes.png');
+  if (page) form.set('caption', page);
+  try {
+    const response = await fetch(`${TELEGRAM_API_BASE}${botToken}/sendPhoto`, {
+      method: 'POST', body: form, redirect: 'error', signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok || (await response.json() as TelegramResponse).ok !== true)
+      throw new TelegramAPIError(`Telegram sendPhoto failed (HTTP ${response.status})`);
+  } catch (error) {
+    if (error instanceof TelegramAPIError) throw error;
+    throw new TelegramAPIError('Failed to send photo to Telegram');
+  }
+}
+
 export async function sendDigest(
   botToken: string,
   chatId: string,

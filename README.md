@@ -26,7 +26,7 @@ Public commands work for every member of the configured group. Commands from oth
 | `/status` | Recent source results, request duration, last success and live Webhook status | Owner only |
 | `/flushcache` | Clear every key in the bound KV namespace, including status records | Owner only |
 
-`/btc` requests BTC, ETH, BNB, SOL, TON, DOT, LINK, AVAX, UNI, AAVE and PAXG. CoinGecko queries all coins in one batch and retries only missing/stale results once; Coinbase fetches only unresolved pairs, with at most four concurrent requests and pacing between chunks. The combined per-coin budget is three attempts across both sources, with a 4-second request timeout. Responses honor Retry-After; long rate-limit windows stop retries. Primary quotes older than five minutes are rejected. A missing 24-hour change never discards a valid price; no previous prices are reused.
+`/btc` requests BTC, ETH, BNB, SOL, TON, DOT, LINK, AVAX, UNI, AAVE and PAXG. The group receives one quote-card photo. Its caption is a single link to the same 24-hour HTML snapshot. Each card links to its CoinGecko page and shows the coin logo, USD price, 24h change and 7-day chart. One separate batch retrieves chart history. CoinGecko queries all current prices in one batch and retries only missing/stale results once; Coinbase fetches only unresolved pairs, with at most four concurrent requests and pacing between chunks. The combined per-coin budget is three attempts across both sources, with a 4-second request timeout. Responses honor Retry-After; long rate-limit windows stop retries. Primary quotes older than five minutes are rejected. A missing 24-hour change never discards a valid price; no previous prices are reused.
 `/alert` is not implemented, and there is no background market polling.
 
 `/coin` defaults to BTC. Examples: `/coin eth`, `/coin PAXG`, `/coin doge` and `/coin shiba-inu`. Known coins use the existing quote sources; other coins are resolved through CoinGecko search with an exact symbol, ID or full-name match. For duplicate symbols, the highest-ranked coin is selected, and the resolved ID is shown. Explicit IDs take priority. Unknown coins return `找不到这个币`; source failures and missing prices are reported separately. Arbitrary tokens use CoinGecko quotes only, so a shared ticker cannot select an unrelated Coinbase asset. No previous quotes are reused.
@@ -37,7 +37,7 @@ Configure `COINGECKO_API_KEY` for production: anonymous CoinGecko calls can be r
 
 The report contains market overview, Crypto (including PAXG), stocks, USD rates, oil/Philippine fuel and the next seven days of economic events, in that order. It uses the approved dark mobile layout with large navigation buttons, green/red changes and currency flags. Stock and Crypto logos are cached project assets embedded in the page.
 
-Crypto and stocks share the same three-column table layout: asset, USD price and change. Timestamps appear below the symbol in muted text, without a “报价时间：” prefix or a separate full-width row. Crypto uses the source timestamp when available, otherwise the report generation time; the report header states UTC+8 once. Crypto changes cover 24 hours; stock changes are relative to the previous session's close.
+Crypto and stocks embed the same clickable quote cards and sparklines as the standalone quote pages. All logos and chart data are embedded in the seven-day brief snapshot. Timestamps appear below the symbol in muted text, without a “报价时间：” prefix or a separate full-width row. Crypto uses the source timestamp when available, otherwise the report generation time; the report header states UTC+8 once. Crypto changes cover 24 hours; stock changes are relative to the previous session's close.
 
 At 11:00 UTC+8 the scheduled job requests fresh upstream data, bypassing both report and currency caches, and replaces the 24-hour report cache. `/brief` reads the cache; only a miss or expiry generates a report. Watchlist updates invalidate the latest-report cache while preserving historical links. Each immutable historical report is retained for 7 days; the latest-report cache still expires after 24 hours. Opening a page never fetches upstream data or sends messages. Partial source failures are marked explicitly; old data is not substituted.
 
@@ -49,7 +49,7 @@ Set `BRIEF_BASE_URL` to the current Worker HTTPS origin. Random report links ope
 
 ### Stocks
 
-`/stocks` uses Yahoo Finance and keeps the compact `/btc` layout.
+`/stocks` sends one quote-card photo with one 24-hour HTML snapshot link. Each card opens its Yahoo Finance ticker. The lines use 5-minute regular-session closes and the colors reflect change against the prior close.
 
 | Symbol | Instrument |
 | --- | --- |

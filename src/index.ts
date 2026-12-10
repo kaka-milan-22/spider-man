@@ -3,7 +3,10 @@ import { readCache, writeCache, withTimeout } from './storage';
 import { Env, ProcessedStory, HNStory, TelegramUpdate } from './types';
 import { getConfig } from './config';
 import { getStoriesByRange } from './hn-api';
-import { fetchCryptoPrices, formatCryptoPrices } from './crypto';
+import { fetchCryptoPrices } from './crypto';
+import { quotePage, saveQuotePage } from './crypto-page';
+import { fetchCryptoTrends, formatCryptoPrices, type CardQuote } from './crypto-card';
+import { quotePhoto } from './crypto-photo';
 import { fetchStockPrices, formatStockPrices } from './stocks';
 import { fetchOilPrices, formatOilPrices } from './oil';
 import { fetchMarketOverview, formatMarketOverview } from './market';
@@ -19,6 +22,7 @@ import {
   isExRateCommand,
   isEthCommand,
   sendMessage,
+  sendQuotePhoto,
   getGroupOwnerId,
   getWebhookStatus,
 } from './telegram';
@@ -146,6 +150,19 @@ async function handleCommand(
   const reply = (text: string, options: { disableLinkPreview?: boolean } = {}) =>
     observe(env.HN_STORIES, 'telegram', () => sendMessage(config.telegramBotToken, String(chatId), text, options));
 
+  const sendCards = async (prices: CardQuote[], trends: Map<string, number[]>, fallback: () => string) => {
+    const [page, photo] = await Promise.all([
+      saveQuotePage(env, requestOrigin, prices, trends),
+      quotePhoto(prices, trends).catch(() => null),
+    ]);
+    if (photo) {
+      await observe(env.HN_STORIES, 'telegram', () =>
+        sendQuotePhoto(config.telegramBotToken, String(chatId), photo, page));
+    } else {
+      await reply(page || fallback(), { disableLinkPreview: true });
+    }
+  };
+
   try {
     if (command === '/hylid') {
       await reply(await hydrationQuote());
@@ -199,17 +216,23 @@ async function handleCommand(
 
     if (isCryptoCommand(command)) {
       console.log(`Processing crypto command for chat ${chatId}`);
-      const prices = await observe(env.HN_STORIES, 'crypto', () => fetchCryptoPrices({ coinGeckoApiKey: env.COINGECKO_API_KEY }),
-        quoteAvailability);
-      const message = formatCryptoPrices(prices);
-      await reply(message);
+      const [prices, trends] = await Promise.all([
+        observe(env.HN_STORIES, 'crypto', () => fetchCryptoPrices({ coinGeckoApiKey: env.COINGECKO_API_KEY }), quoteAvailability),
+        fetchCryptoTrends(env.COINGECKO_API_KEY),
+      ]);
+      await sendCards(prices, trends, () => formatCryptoPrices(prices));
       console.log(`Sent ${prices.length} crypto prices`);
       return;
     }
 
     if (command === '/stocks') {
-      const prices = await observe(env.HN_STORIES, 'stocks', fetchStockPrices, quoteAvailability);
-      await reply(formatStockPrices(prices));
+      const prices = await observe(env.HN_STORIES, 'stocks', () => fetchStockPrices(true), quoteAvailability);
+      if (!prices.some(q => q.price !== null)) {
+        await reply(formatStockPrices(prices));
+        return;
+      }
+      const trends = new Map(prices.map(q => [q.symbol, q.trend || []]));
+      await sendCards(prices, trends, () => formatStockPrices(prices));
       return;
     }
 
@@ -323,6 +346,7 @@ export default {
   ): Promise<Response> {
     try {
       const url = new URL(request.url);
+      if (url.pathname.startsWith('/quotes/')) return quotePage(request, env, url.pathname);
       const briefResponse = await serveBrief(request, env);
       if (briefResponse) return briefResponse;
 

@@ -11,13 +11,12 @@ import { fetchExchangeRates, type ExchangeRates } from './exrate-api';
 import type { MarketQuote } from './yahoo-finance';
 import { sendMessage } from './telegram';
 import { BRIEF_CSS, BRIEF_NAV_SCRIPT } from './brief-style';
-import { STOCK_LOGOS } from './stock-logos';
-import { CRYPTO_LOGOS } from './crypto-logos';
+import { fetchCryptoTrends, QUOTE_CARD_CSS, renderQuoteCards } from './crypto-card';
 
 export const BRIEF_TTL = 86400;
 export const BRIEF_RETENTION_TTL = 7 * 86400;
-// Refresh the latest report after the watchlist change; historical snapshots stay readable.
-export const BRIEF_LATEST_KEY = 'brief:v2:latest';
+// Refresh the latest report after the card layout change; historical snapshots stay readable.
+export const BRIEF_LATEST_KEY = 'brief:v3:latest';
 export const BRIEF_REPORT_PREFIX = 'brief:v1:report:';
 const BRIEF_SNAPSHOT_WRITE_TIMEOUT_MS = 10_000;
 
@@ -42,6 +41,7 @@ const CURRENCIES = [
 export interface BriefData {
   market: MarketQuote[] | null;
   crypto: CryptoPrice[] | null;
+  cryptoTrends?: Map<string, number[]> | null;
   stocks: MarketQuote[] | null;
   exrate: ExchangeRates | null;
   oil: OilPrices | null;
@@ -89,11 +89,9 @@ export function renderBrief(data: BriefData, generatedAt: number): string {
       : quote?.changePercent;
     return `<div class="metric"><div class="metric-label">${label}</div><div class="metric-value">${number(quote?.price, yieldQuote ? 3 : 2)}${yieldQuote && quote?.price != null ? '%' : ''}</div><div>${change(delta, yieldQuote ? ' bp' : '%')}</div><div class="time">${time(quote?.updatedAt)}</div></div>`;
   }).join('')}</div><p class="footnote">变化相对前收盘。US 10Y 为收益率，1 bp = 0.01 个百分点。来源：Yahoo Finance，报价可能延迟。</p>` : missing;
-  const crypto = data.crypto ? table(['资产', '价格 / USD', '24h'], data.crypto.map(q =>
-    `<tr><td class="symbol">${CRYPTO_LOGOS[q.symbol] ? `<img class="stock-logo" alt="" src="${CRYPTO_LOGOS[q.symbol]}">` : ''}${escapeHtml(q.symbol)}<span class="asset-name">${q.updatedAt ? time(q.updatedAt) : displayTime(generatedAt)}</span></td><td>${q.price === null ? '暂无报价' : number(q.price, q.price < 1 ? 4 : 2)}</td><td>${change(q.change24h)}</td></tr>`))
+  const crypto = data.crypto ? renderQuoteCards(data.crypto, data.cryptoTrends || new Map(), generatedAt)
     + '<p class="footnote">CoinGecko 聚合 USD 行情为主，Coinbase USD 报价为备用；不同来源的数值可能略有差异。PAXG 为 PAX Gold，价格单位为 USD / token。每个币种合计最多尝试 3 次，失败显示“暂无报价”，不使用旧价格兜底。</p>' : missing;
-  const stocks = data.stocks ? table(['资产', '价格 / USD', '日涨跌'], data.stocks.map(q =>
-    `<tr><td class="symbol">${STOCK_LOGOS[q.symbol] ? `<img class="stock-logo" alt="" src="${STOCK_LOGOS[q.symbol]}">` : ''}${escapeHtml(q.symbol)}<span class="asset-name">${time(q.updatedAt)}</span></td><td>${q.price === null ? '暂无报价' : number(q.price)}</td><td>${change(q.changePercent)}</td></tr>`))
+  const stocks = data.stocks ? renderQuoteCards(data.stocks, new Map(data.stocks.map(q => [q.symbol, q.trend || []])), generatedAt)
     + '<p class="footnote">来源：Yahoo Finance · regular trading session，休市时显示最近一次报价。ANT 为 Anthropic；尚无实际交易报价时显示“暂无报价”。</p>' : missing;
   const rates = data.exrate ? table(['币种', '1 USD 可兑换'], CURRENCIES.map(([code, flag]) =>
     `<tr><td class="symbol">${flag} ${code}</td><td>${number(data.exrate![code])}</td></tr>`))
@@ -122,10 +120,11 @@ export function renderBrief(data: BriefData, generatedAt: number): string {
   }
   const bodies = { market, crypto, stocks, exrate: rates, oil, calendar };
   const notes = {
-    market: '指数点位与 US Treasury yield', crypto: 'USD 报价 · 24h 涨跌', stocks: 'USD / 股 · 相对前收盘涨跌',
+    market: '指数点位与 US Treasury yield', crypto: 'USD 报价 · 24h 涨跌 · 7 天走势', stocks: 'USD / 股 · 相对前收盘涨跌 · 常规交易时段走势',
     exrate: '1 USD 可兑换的对应货币金额', oil: '国际 Futures 与 Metro Manila / NCR 参考价', calendar: '未来 7 天',
   };
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><meta name="robots" content="noindex,nofollow"><title>每日市场简报 · ${timestamp}</title><style>${BRIEF_CSS}</style></head><body id="top"><main>
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><meta name="robots" content="noindex,nofollow"><title>每日市场简报 · ${timestamp}</title><style>${BRIEF_CSS}
+${QUOTE_CARD_CSS}</style></head><body id="top"><main>
 <header><div class="brand">Spider-Man</div><h1>每日市场简报</h1><p class="meta">${timestamp.replace(/-/g, '.').replace(' ', ' · ')} UTC+8</p><div class="direction-key"><span class="up"><i aria-hidden="true"></i>上涨 +</span><span class="down"><i aria-hidden="true"></i>下跌 −</span></div><p class="intro">市场、关注资产与经济日程，一页看完。</p><p class="footnote">这是生成时的数据快照，价格与日程不会随页面刷新更新。具体报价时间以各数据源标注为准。</p></header>
 <nav aria-label="简报板块">${SECTIONS.map(([id, title], i) => `<a href="#${id}"${i === 0 ? ' aria-current="location"' : ''}>${title}</a>`).join('')}</nav>
 ${SECTIONS.map(([id, title, command]) => section(id, title, command, notes[id], bodies[id])).join('\n')}
@@ -148,15 +147,16 @@ async function fetchData(env: Env): Promise<BriefData> {
     try { return await withTimeout(action, 12000); } catch { console.warn(`Brief source unavailable: ${name}`); return null; }
   };
   // A newly generated brief always requests upstream data, including currency rates.
-  const [market, crypto, stocks, exrate, oil, calendar] = await Promise.all([
-    safe('market', fetchMarketOverview), safe('crypto', () => fetchCryptoPrices({ coinGeckoApiKey: env.COINGECKO_API_KEY })), safe('stocks', fetchStockPrices),
+  const [market, crypto, stocks, exrate, oil, calendar, cryptoTrends] = await Promise.all([
+    safe('market', fetchMarketOverview), safe('crypto', () => fetchCryptoPrices({ coinGeckoApiKey: env.COINGECKO_API_KEY })), safe('stocks', () => fetchStockPrices(true)),
     safe('exrate', () => {
       if (!env.CURRENCY_API_KEY?.trim()) throw new Error('Missing Currency API key');
       return fetchExchangeRates(env.CURRENCY_API_KEY.trim(), env.HN_STORIES, { forceRefresh: true });
     }),
     safe('oil', fetchOilPrices), safe('calendar', () => fetchCalendar(7)),
+    safe('crypto trends', () => fetchCryptoTrends(env.COINGECKO_API_KEY)),
   ]);
-  return { market, crypto, stocks, exrate, oil, calendar };
+  return { market, crypto, stocks, exrate, oil, calendar, cryptoTrends };
 }
 
 function validReport(value: unknown, now: number): value is BriefReport {

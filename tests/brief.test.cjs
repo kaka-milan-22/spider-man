@@ -32,11 +32,12 @@ function setup() {
       return Response.json({ ok: true });
     }
     requests.push(url);
+    if (u.pathname.endsWith('/coins/markets')) return Response.json([{ id: 'bitcoin', sparkline_in_7d: { price: [100,101,102] } }]);
     if (u.hostname === 'api.coingecko.com') return Response.json(Object.fromEntries(
       ['bitcoin', 'ethereum', 'binancecoin', 'solana', 'the-open-network', 'polkadot', 'chainlink', 'avalanche-2', 'uniswap', 'aave', 'pax-gold']
         .map(id => [id, { usd: 100 + revision, usd_24h_change: revision, last_updated_at: Math.floor(Date.now() / 1000) }])));
     if (u.hostname === 'api.exchange.coinbase.com') return Response.json({ open: '100', last: String(100 + revision) });
-    if (u.hostname === 'query1.finance.yahoo.com') return Response.json({ chart: { error: null, result: [{ meta: {
+    if (u.hostname === 'query1.finance.yahoo.com') return Response.json({ chart: { error: null, result: [{ indicators: { quote: [{ close: [100,101,102] }] }, meta: {
       symbol: decodeURIComponent(u.pathname.split('/').pop()), currency: 'USD', regularMarketPrice: 100 + revision,
       chartPreviousClose: 100, regularMarketTime: Math.floor(Date.now() / 1000),
     } }] } });
@@ -65,6 +66,9 @@ test('manual generation caches one immutable report for 24 hours and subsequent 
   assert.ok(s.writes.filter(w => w.key === BRIEF_LATEST_KEY).every(w => w.options.expirationTtl === 86400));
   assert.equal(s.records.get(BRIEF_LATEST_KEY), first.id);
   assert.match(first.html, /部分|不完整/);
+  assert.equal((first.html.match(/<a class="card /g) || []).length, 21);
+  assert.match(first.html, /id="fill-BTC"/);
+  assert.match(first.html, /id="fill-AAPL"/);
 });
 
 test('24 hours refreshes the latest cache while historical links remain readable for 7 days', async () => {

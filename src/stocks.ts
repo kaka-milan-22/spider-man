@@ -7,8 +7,8 @@ export const STOCK_SYMBOLS = [
   'AAPL', 'NVDA', 'TSLA', 'TSM', 'AMZN', 'MSFT', 'ANT', 'NET', 'META', 'GOOGL',
 ] as const;
 
-export async function fetchStockPrices(): Promise<StockPrice[]> {
-  return Promise.all(STOCK_SYMBOLS.map(symbol => fetchYahooQuote(symbol)));
+export async function fetchStockPrices(intraday = false): Promise<StockPrice[]> {
+  return Promise.all(STOCK_SYMBOLS.map(symbol => fetchYahooQuote(symbol, intraday)));
 }
 
 export function formatStockPrices(prices: StockPrice[]): string {

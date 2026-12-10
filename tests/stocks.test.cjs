@@ -125,12 +125,14 @@ test('reports a time range when instruments have different quote timestamps', ()
   assert.match(text, /2026-10-16 04:00 至 2026-10-17 04:00 UTC\+8/);
 });
 
-test('a group member can run /stocks twice with only status metadata in KV', async () => {
+test('a group member gets a photo and a fresh linked stock snapshot per command', async () => {
   let quoteRequests = 0;
   const messages = [];
   mock.method(globalThis, 'fetch', async (url, options) => {
     if (new URL(url).hostname === 'api.telegram.org') {
-      messages.push(JSON.parse(options.body));
+      assert.ok(url.endsWith('/sendPhoto'));
+      assert.equal(options.body.get('photo').type, 'image/png');
+      messages.push(options.body.get('caption'));
       return Response.json({ ok: true });
     }
     quoteRequests++;
@@ -164,10 +166,14 @@ test('a group member can run /stocks twice with only status metadata in KV', asy
   }
   assert.equal(quoteRequests, 20);
   assert.equal(messages.length, 2);
-  assert.equal(messages[0].parse_mode, 'HTML');
-  assert.equal(messages[0].chat_id, env.TELEGRAM_CHAT_ID);
-  assert.match(messages[0].text, /GOOGL/);
-  assert.ok(kvCalls.every(key => /^status:v1:(stocks|telegram)$/.test(key)));
-  assert.equal(statusData.size, 2);
-  assert.doesNotMatch([...statusData.values()].join(''), /regularMarketPrice|GOOGL|AAPL/);
+  assert.notEqual(messages[0], messages[1]);
+  for (const url of messages) {
+    assert.match(url, /^https:\/\/worker\.example\/quotes\/[a-f0-9-]{36}$/);
+    const page = await worker.fetch(new Request(url), env, {});
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.equal((html.match(/href="https:\/\/finance.yahoo.com\/quote\//g) || []).length, 10);
+    assert.match(html, /股票行情/);
+    assert.match(html, /2026-10-17 04:00 UTC\+8/);
+  }
 });

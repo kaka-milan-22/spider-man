@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const { test, afterEach, mock } = require('node:test');
 require('./register-typescript.cjs');
-const { fetchCryptoPrices, formatCryptoPrices } = require('../src/crypto.ts');
+const { formatCryptoPrices } = require('../src/crypto-card.ts');
+const { fetchCryptoPrices } = require('../src/crypto.ts');
 const worker = require('../src/index.ts').default;
 const coins = { BTC: 'bitcoin', ETH: 'ethereum', BNB: 'binancecoin', SOL: 'solana', TON: 'the-open-network', DOT: 'polkadot', LINK: 'chainlink', AVAX: 'avalanche-2', UNI: 'uniswap', AAVE: 'aave', PAXG: 'pax-gold' };
 afterEach(() => mock.restoreAll());
@@ -56,9 +57,9 @@ test('only retries missing or stale coins and only falls back for unresolved pai
   assert.deepEqual(requests.slice(2).map(pair), ['BNB-USD', 'AVAX-USD']);
   assert.equal(prices[2].price, null);
   assert.equal(prices[7].source, 'Coinbase');
-  assert.match(formatCryptoPrices(prices), /BNB\s*: 暂无报价/);
-  assert.match(formatCryptoPrices(prices), /<i>Coinbase<\/i>/);
-  assert.match(formatCryptoPrices(prices), /BTC\s*: \$110\.00\s+🟢 \+10\.00%/);
+  assert.match(formatCryptoPrices(prices), /BNB<\/b>\n暂无报价/);
+  assert.match(formatCryptoPrices(prices), / · Coinbase/);
+  assert.match(formatCryptoPrices(prices), /Bitcoin · BTC<\/b>\n\$110\.00\s+▲ \+10\.00%/);
 });
 
 test('two primary failures leave only one fallback attempt and never exceed three attempts per coin', async () => {
@@ -91,7 +92,7 @@ test('PAXG retries pax-gold then falls back to PAXG-USD without refetching other
   assert.equal(new URL(requests[1]).searchParams.get('ids'), 'pax-gold');
   assert.equal(pair(requests[2]), 'PAXG-USD');
   assert.equal(prices.find(q => q.symbol === 'PAXG').source, 'Coinbase');
-  assert.match(formatCryptoPrices(prices), /PAXG: \$110\.00\s+🟢 \+10\.00%/);
+  assert.match(formatCryptoPrices(prices), /PAX Gold · PAXG<\/b>\n\$110\.00\s+▲ \+10\.00%/);
 });
 
 test('non-retryable primary errors allow at most two Coinbase attempts and cap fallback concurrency at four', async () => {
@@ -158,7 +159,11 @@ test('the webhook forwards the Demo key and records actual partial availability'
   const records = new Map(), messages = [];
   mock.method(globalThis, 'fetch', async (url, options) => {
     if (new URL(url).hostname === 'api.telegram.org') {
-      messages.push(JSON.parse(options.body));return Response.json({ ok: true });
+      assert.equal(new URL(url).pathname.split('/').pop(), 'sendPhoto');
+      const bytes = await options.body.get('photo').slice(0, 8).arrayBuffer();
+      assert.deepEqual([...new Uint8Array(bytes)], [137,80,78,71,13,10,26,10]);
+      messages.push(options.body.get('caption'));
+      return Response.json({ ok: true });
     }
     if (isGecko(url)) { assert.equal(options.headers['x-cg-demo-api-key'], 'test-key');return gecko({ binancecoin: { usd: null } }); }
     return new Response('', { status: 404 });
@@ -175,7 +180,11 @@ test('the webhook forwards the Demo key and records actual partial availability'
       text: '/btc', entities: [{ type: 'bot_command', offset: 0, length: 4 }] } }),
   }), env, { waitUntil: promise => pending.push(promise) });
   await Promise.all(pending);
-  assert.match(messages[0].text, /BNB\s*: 暂无报价/);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0], /^https:\/\/worker\.example\/quotes\/[a-f0-9-]{36}$/);
+  const page = await worker.fetch(new Request(messages[0]), env, {});
+  assert.equal(page.status, 200);
+  assert.equal((await page.text()).match(/<a class="card /g).length, 11);
   const record = JSON.parse(records.get('status:v1:crypto'));
   assert.equal(record.ok, false);
   assert.match(record.detail, /10\/11/);

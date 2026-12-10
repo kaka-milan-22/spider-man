@@ -129,28 +129,3 @@ export async function fetchCryptoPrice(coin: Coin, options: { coinGeckoApiKey?: 
   const useCoinbase = CRYPTO_SYMBOLS.some(known => known.id === coin.id && known.symbol === coin.symbol);
   return (await fetchPrices([coin], options, useCoinbase))[0];
 }
-
-export function formatCryptoPrices(prices: CryptoPrice[]): string {
-  if (prices.length === 0) {
-    return '❌ 获取价格失败，请稍后重试';
-  }
-
-  const lines = prices.map((p) => {
-    if (p.price === null) return `<code>${p.symbol.padEnd(4)}: 暂无报价</code>`;
-    const priceStr =
-      p.price >= 1000
-        ? p.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-        : p.price >= 1
-          ? p.price.toFixed(2)
-          : p.price.toFixed(4);
-
-    const changeStr = p.change24h === null ? '涨跌幅暂无'
-      : p.change24h >= 0 ? `🟢 +${p.change24h.toFixed(2)}%` : `🔴 ${p.change24h.toFixed(2)}%`;
-
-    return `<code>${p.symbol.padEnd(4)}: $${priceStr.padEnd(10)} ${changeStr}</code>${p.source === 'Coinbase' ? ' <i>Coinbase</i>' : ''}`;
-  });
-
-  return `<b>📊 加密货币行情</b>
-
-${lines.join('\n')}\n\n来源：CoinGecko（主） / Coinbase（备用） · USD`;
-}
