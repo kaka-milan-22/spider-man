@@ -5,7 +5,7 @@ export default defineConfig({
     name: "hn-telegram-bot",
     entrypoint: "src/index.ts",
     compatibilityDate: "2024-01-01",
-    compatibilityFlags: ["cache_option_enabled"],
+    compatibilityFlags: ["cache_option_enabled", "fetch_redirect_error"],
     previewUrls: false,
     observability: { enabled: true, redactQueryString: true },
     triggers: [
