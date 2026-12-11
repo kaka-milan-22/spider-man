@@ -56,21 +56,55 @@ export function stockQuoteTime(prices: CardQuote[]): string {
 
 export async function fetchCryptoTrends(apiKey?: string): Promise<Map<string, number[]>> {
   const trends = new Map<string, number[]>();
+  const startedAt = Date.now();
+  const timeoutMs = 2500;
+  const signal = AbortSignal.timeout(timeoutMs);
+  let httpStatus: number | null = null;
+  const issues = new Map<string, string>();
+  function warn(reason: string, details: Record<string, unknown> = {}) {
+    const missing = CRYPTO_SYMBOLS.filter(coin => !trends.has(coin.id));
+    console.warn({
+      event: 'crypto_trends_incomplete', reason, httpStatus, elapsedMs: Date.now() - startedAt, timeoutMs,
+      expectedCount: CRYPTO_SYMBOLS.length, validCount: CRYPTO_SYMBOLS.length - missing.length,
+      missingSymbols: missing.map(coin => coin.symbol), ...details,
+    });
+  }
   try {
     const url = new URL('https://api.coingecko.com/api/v3/coins/markets');
     url.search = new URLSearchParams({ vs_currency: 'usd', ids: CRYPTO_SYMBOLS.map(c => c.id).join(','), sparkline: 'true' }).toString();
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (apiKey?.trim()) headers['x-cg-demo-api-key'] = apiKey.trim();
-    const response = await fetch(url.href, { headers, redirect: 'error', signal: AbortSignal.timeout(2500) });
-    if (!response.ok) return trends;
+    const response = await fetch(url.href, { headers, redirect: 'error', signal });
+    httpStatus = response.status;
+    if (!response.ok) {
+      warn('http_error', { retryAfter: response.headers.get('retry-after') });
+      return trends;
+    }
     const rows = await response.json() as { id: string; sparkline_in_7d?: { price?: unknown } }[];
-    if (!Array.isArray(rows)) return trends;
+    if (!Array.isArray(rows)) {
+      warn('unexpected_response_shape');
+      return trends;
+    }
     for (const row of rows) {
       const points = row?.sparkline_in_7d?.price;
-      if (Array.isArray(points) && points.length >= 2 && points.length <= 200 &&
-          points.every(value => typeof value === 'number' && Number.isFinite(value) && value > 0)) trends.set(row.id, points);
+      if (!row || !CRYPTO_SYMBOLS.some(coin => coin.id === row.id)) continue;
+      if (!Array.isArray(points)) issues.set(row.id, 'missing_prices');
+      else if (points.length < 2 || points.length > 200) issues.set(row.id, 'invalid_point_count');
+      else if (!points.every(value => typeof value === 'number' && Number.isFinite(value) && value > 0)) issues.set(row.id, 'invalid_price');
+      else trends.set(row.id, points);
     }
-  } catch { /* History is optional; the current quote remains usable. */ }
+    if (trends.size < CRYPTO_SYMBOLS.length) {
+      const seriesIssues = Object.fromEntries(CRYPTO_SYMBOLS.filter(coin => !trends.has(coin.id))
+        .map(coin => [coin.symbol, issues.get(coin.id) ?? 'missing_row']));
+      warn('incomplete_series', { seriesIssues });
+    }
+  } catch (error) {
+    const errorName = error instanceof Error ? error.name : 'UnknownError';
+    let reason = httpStatus === null ? 'fetch_error' : 'body_read_error';
+    if (signal.aborted || errorName === 'TimeoutError') reason = 'timeout';
+    else if (error instanceof SyntaxError) reason = 'invalid_json';
+    warn(reason, { errorName });
+  }
   return trends;
 }
 

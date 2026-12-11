@@ -1,11 +1,50 @@
 const assert = require('node:assert/strict');
 const { test, afterEach, mock } = require('node:test');
 require('./register-typescript.cjs');
-const { formatCryptoPrices } = require('../src/crypto-card.ts');
+const { fetchCryptoTrends, formatCryptoPrices } = require('../src/crypto-card.ts');
 const { fetchCryptoPrices } = require('../src/crypto.ts');
 const worker = require('../src/index.ts').default;
 const coins = { BTC: 'bitcoin', ETH: 'ethereum', BNB: 'binancecoin', SOL: 'solana', TON: 'the-open-network', DOT: 'polkadot', LINK: 'chainlink', AVAX: 'avalanche-2', UNI: 'uniswap', AAVE: 'aave', PAXG: 'pax-gold' };
 afterEach(() => mock.restoreAll());
+
+test('diagnoses failed trend batches without logging credentials or response bodies', async () => {
+  const warn = mock.method(console, 'warn', () => {});
+  for (const [reason, status, upstream] of [
+    ['http_error', 429, () => new Response('private body', { status: 429, headers: { 'retry-after': '60' } })],
+    ['timeout', null, () => { throw new DOMException('private body', 'TimeoutError'); }],
+    ['fetch_error', null, () => { throw new TypeError('private body'); }],
+    ['invalid_json', 200, () => new Response('private body')],
+    ['unexpected_response_shape', 200, () => Response.json({})],
+  ]) {
+    const fetch = mock.method(globalThis, 'fetch', upstream);
+    assert.equal((await fetchCryptoTrends('private key')).size, 0);
+    fetch.mock.restore();
+    const [entry] = warn.mock.calls.at(-1).arguments;
+    assert.equal(entry.event, 'crypto_trends_incomplete');
+    assert.equal(entry.reason, reason);
+    assert.equal(entry.httpStatus, status);
+    assert.equal(entry.validCount, 0);
+    assert.equal(entry.missingSymbols.length, 11);
+    if (status === 429) assert.equal(entry.retryAfter, '60');
+    assert.doesNotMatch(JSON.stringify(entry), /private/);
+  }
+});
+
+test('logs per-symbol reasons only for missing trends and preserves usable series', async () => {
+  const warn = mock.method(console, 'warn', () => {});
+  const rows = Object.values(coins).map(id => ({ id, sparkline_in_7d: { price: [1, 2] } }));
+  mock.method(globalThis, 'fetch', () => Response.json(rows));
+  assert.equal((await fetchCryptoTrends()).size, 11);
+  assert.equal(warn.mock.callCount(), 0);
+  rows.shift();
+  delete rows[0].sparkline_in_7d;
+  rows[1].sparkline_in_7d.price = [1];
+  rows[2].sparkline_in_7d.price = [0, 1];
+  assert.equal((await fetchCryptoTrends()).size, 7);
+  const [entry] = warn.mock.calls[0].arguments;
+  assert.equal(entry.validCount, 7);
+  assert.deepEqual(entry.seriesIssues, { BTC: 'missing_row', ETH: 'missing_prices', BNB: 'invalid_point_count', SOL: 'invalid_price' });
+});
 function fastRetries() {
   const schedule = globalThis.setTimeout;
   mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
