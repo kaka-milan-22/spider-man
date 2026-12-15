@@ -110,6 +110,7 @@ export interface Env {
   // Secrets
   TELEGRAM_BOT_TOKEN: string;
   TELEGRAM_CHAT_ID: string;
+  TELEGRAM_REMINDER_CHAT_ID?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
   // Short-lived credential for authenticated maintenance, removed after use.
   COMMAND_SYNC_TOKEN?: string;

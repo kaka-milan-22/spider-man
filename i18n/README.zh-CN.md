@@ -114,7 +114,7 @@ EIA 假期调整会替代通常的周三发布时间。FOMC 使用会议最后�
 
 ## 权限与诊断
 
-`TELEGRAM_CHAT_ID` 同时指定定时推送目标和唯一允许执行命令的群，不需要逐个维护成员 allowlist。
+`TELEGRAM_CHAT_ID` 同时指定定时群推送目标和唯一允许执行命令的群，不需要逐个维护成员 allowlist。
 `/status` 和 `/flushcache` 每次都通过 Telegram 查询当前群 owner（`creator`）。普通管理员、原 owner、匿名发送者均无法执行；查询失败也拒绝授权。
 匿名管理员需要切换回个人身份使用这两个命令。
 
@@ -185,6 +185,7 @@ npm run telegram:setup
 | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | Worker Secret，同时注入设置脚本环境 |
 | `TELEGRAM_CHAT_ID` | 允许的数字 group ID，保存为 Worker Secret，同时提供给设置脚本 |
+| `TELEGRAM_REMINDER_CHAT_ID` | 可选 Worker Secret，填写收件人的正整数 Telegram user ID，留空关闭私信提醒 |
 | `TELEGRAM_WEBHOOK_SECRET` | Webhook 和手动触发接口的 shared secret |
 | `COINGECKO_API_KEY` | CoinGecko Demo API key，作为 Worker Secret 保存；不进入源码或页面 |
 | `CURRENCY_API_KEY` | `/exrate` 所需的 currencyapi.com key |
@@ -193,13 +194,14 @@ npm run telegram:setup
 | `BRIEF_BASE_URL` | 简报网页的 HTTPS origin，供定时任务构造按钮链接 |
 | `HN_TOP_N` | 保留配置项；HN 命令固定取 Top 10 |
 
-两个独立的每日 cron 分别推送 10:30 UTC+8 的 HN digest 和 11:00 UTC+8 的市场简报：
+每天按 UTC+8 在 10:30 和 11:00 向群里发送 HN digest 和市场简报，在 23:00、00:00、01:00 私信提醒打卡和提交日报。收件人先在私聊中向 bot 发送 /start，将收件人 ID 赋给 shell 变量 `CHAT_ID`，再用 `npm run secret:put -- TELEGRAM_REMINDER_CHAT_ID --type secret_text --text "$CHAT_ID"` 设置或更新收件人 ID。私信提醒不会发到群里。
 
-Cloudflare cron 表达式使用 UTC。Worker 根据表达式分别执行对应任务，两个配置项都需要保留。
-
-```toml
-[triggers]
-crons = ["30 2 * * *", "0 3 * * *"] # 10:30 和 11:00 UTC+8
+```ts
+triggers: [ // UTC
+  triggers.scheduled({ schedule: "30 2 * * *" }),
+  triggers.scheduled({ schedule: "0 3 * * *" }),
+  triggers.scheduled({ schedule: "0 15-17 * * *" }),
+],
 ```
 
 ### 本地命令
@@ -251,7 +253,7 @@ npm run telegram:setup  # 更新 Webhook 和命令菜单
 
 **`/exrate` 报错：** 确认 `CURRENCY_API_KEY`。解析器兼容历史 flat 与 nested KV 格式，并在格式化前拒绝缺失或无效汇率。
 
-**没有每日推送：** 确认 production 同时配置两个 cron：`30 2 * * *` 对应 10:30 UTC+8 的 HN，`0 3 * * *` 对应 11:00 UTC+8 的市场简报，再检查 cron 和 Telegram 发送日志。携带 shared secret 请求 `POST /trigger` 会发送最新市场简报，不执行 HN digest；本地 scheduled 测试不能证明 production 已正常投递。
+**没有每日推送：** 确认 production 同时配置两个群推送 cron：`30 2 * * *` 对应 10:30 UTC+8 的 HN，`0 3 * * *` 对应 11:00 UTC+8 的市场简报，再检查 cron 和 Telegram 发送日志。携带 shared secret 请求 `POST /trigger` 会发送最新市场简报，不执行 HN digest；本地 scheduled 测试不能证明 production 已正常投递。
 
 **历史简报无法打开：** 从原 Telegram 消息的按钮打开对应快照，自生成起保留 7 天。`/brief` 返回最新简报，不提供历史目录。过期或被删除的快照返回 HTTP 410，重新获取简报无法恢复旧快照；`/flushcache` 也会删除历史简报。
 

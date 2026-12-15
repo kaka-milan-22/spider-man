@@ -115,7 +115,7 @@ Calendar source links have previews disabled.
 
 ## Access control and diagnostics
 
-`TELEGRAM_CHAT_ID` is both the scheduled destination and the only group allowed to execute commands. No member-by-member allowlist is needed.
+`TELEGRAM_CHAT_ID` is both the scheduled group digest destination and the only group allowed to execute commands. No member-by-member allowlist is needed.
 For `/status` and `/flushcache`, the Worker asks Telegram for the current group owner (`creator`) on every invocation. Ordinary administrators, former owners and anonymous senders are denied silently; failed owner lookup also denies access.
 Anonymous administrators must switch to their personal identity to use these commands.
 
@@ -188,6 +188,7 @@ Production smoke checks can start with `/health`, followed by the relevant comma
 | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | Worker Secret and setup-process environment variable |
 | `TELEGRAM_CHAT_ID` | Numeric allowed group ID, stored as a Worker Secret and supplied to setup |
+| `TELEGRAM_REMINDER_CHAT_ID` | Optional Worker Secret for a positive Telegram user ID. Leave unset to disable private reminders. |
 | `TELEGRAM_WEBHOOK_SECRET` | Shared secret for Webhook and manual trigger authentication |
 | `COINGECKO_API_KEY` | CoinGecko Demo API key stored as a Worker Secret; never embedded in code or pages |
 | `CURRENCY_API_KEY` | currencyapi.com key required for `/exrate` |
@@ -196,14 +197,13 @@ Production smoke checks can start with `/health`, followed by the relevant comma
 | `BRIEF_BASE_URL` | HTTPS origin for report links sent by scheduled jobs |
 | `HN_TOP_N` | Retained configuration value; the HN command fetches the top 10 |
 
-Separate daily cron triggers preserve the HN digest at 10:30 UTC+8 and generate the market brief at 11:00 UTC+8:
-
-Cloudflare cron expressions use UTC. The Worker dispatches each expression to its own handler; both entries are required.
+The group receives the HN digest at 10:30 and the market brief at 11:00. Private check-in and daily report reminders run at 23:00, 00:00 and 01:00 (all UTC+8). The recipient must start a private chat with the bot first. Set the shell variable `CHAT_ID` to the recipient ID and run `npm run secret:put -- TELEGRAM_REMINDER_CHAT_ID --type secret_text --text "$CHAT_ID"`. Reminders never fall back to the group.
 
 ```ts
-triggers: [
+triggers: [ // UTC
   triggers.scheduled({ schedule: "30 2 * * *" }),
   triggers.scheduled({ schedule: "0 3 * * *" }),
+  triggers.scheduled({ schedule: "0 15-17 * * *" }),
 ],
 ```
 
@@ -256,7 +256,7 @@ Production uses `https://econ.kakacn.com` with the custom domain recorded in `cl
 
 **`/exrate` error:** confirm `CURRENCY_API_KEY`. The parser supports both flat and nested historical KV schemas and rejects missing/non-numeric rates before formatting.
 
-**No daily digest:** confirm both production cron entries: `30 2 * * *` for HN at 10:30 UTC+8 and `0 3 * * *` for the market brief at 11:00 UTC+8. Inspect cron and Telegram delivery logs. `POST /trigger` with the shared secret sends a fresh market brief; it does not run the HN digest. Local scheduled testing does not verify production delivery.
+**No daily digest:** confirm both group digest cron entries: `30 2 * * *` for HN at 10:30 UTC+8 and `0 3 * * *` for the market brief at 11:00 UTC+8. Inspect cron and Telegram delivery logs. `POST /trigger` with the shared secret sends a fresh market brief; it does not run the HN digest. Local scheduled testing does not verify production delivery.
 
 **Historical brief unavailable:** use the button in the original Telegram message to view its snapshot for up to 7 days from generation. `/brief` returns the latest report, rather than a history index. Expired or deleted snapshots return HTTP 410; requesting a new brief does not restore them. `/flushcache` deletes historical reports too.
 

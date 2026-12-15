@@ -325,6 +325,15 @@ export default {
           if (message) await sendMessage(env.TELEGRAM_BOT_TOKEN, env.TELEGRAM_CHAT_ID, message);
         }));
         break;
+      case '0 15-17 * * *': {
+        const chatId = env.TELEGRAM_REMINDER_CHAT_ID?.trim();
+        if (!chatId) break;
+        if (!/^[1-9][0-9]*$/.test(chatId) || !Number.isSafeInteger(Number(chatId))) {
+          throw new Error('TELEGRAM_REMINDER_CHAT_ID must be a positive Telegram user ID');
+        }
+        ctx.waitUntil(sendMessage(env.TELEGRAM_BOT_TOKEN, chatId, '⏰ 记得打卡，提交日报。'));
+        break;
+      }
       case '30 2 * * *':
         ctx.waitUntil(handleHNDigest(env));
         break;

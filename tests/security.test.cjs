@@ -189,6 +189,32 @@ test('health remains available without credentials', async () => {
   assert.equal(calls.length, 0);
 });
 
+async function runReminder() {
+  const pending = [];
+  await worker.scheduled({ cron: '0 15-17 * * *' }, env, { waitUntil: promise => pending.push(promise) });
+  await Promise.all(pending);
+}
+
+test('private reminders follow recipient changes without sending to the group', async () => {
+  for (const id of ['42', '9876543210']) {
+    env.TELEGRAM_REMINDER_CHAT_ID = id;
+    await runReminder();
+  }
+  assert.deepEqual(calls.map(({ method, payload }) => [method, payload.chat_id, payload.text]), [
+    ['sendMessage', '42', '⏰ 记得打卡，提交日报。'],
+    ['sendMessage', '9876543210', '⏰ 记得打卡，提交日报。'],
+  ]);
+});
+
+test('missing recipient disables reminders and invalid recipients never fall back to the group', async () => {
+  await runReminder();
+  for (const id of [env.TELEGRAM_CHAT_ID, '@channel', '0', '1e3', '9007199254740993']) {
+    env.TELEGRAM_REMINDER_CHAT_ID = id;
+    await assert.rejects(runReminder(), /TELEGRAM_REMINDER_CHAT_ID/);
+  }
+  assert.deepEqual(calls, []);
+});
+
 test('scheduled digest continues to work without the HTTP secret', async () => {
   mock.method(require('../src/brief.ts'), 'sendBrief', async (environment, force) => {
     assert.equal(force, true);

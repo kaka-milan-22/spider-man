@@ -15,6 +15,8 @@ export default defineConfig({
       // HN digest at 10:30 UTC+8 and market brief at 11:00 UTC+8.
       triggers.scheduled({ schedule: "30 2 * * *" }),
       triggers.scheduled({ schedule: "0 3 * * *" }),
+      // Private reminders at 23:00, 00:00 and 01:00 UTC+8.
+      triggers.scheduled({ schedule: "0 15-17 * * *" }),
       // To resume Hydration monitoring, add triggers.scheduled({ schedule: "*/10 * * * *" }).
     ],
     env: {
