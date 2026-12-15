@@ -368,7 +368,8 @@ test('one missing trend degrades the latest pointer for 5 minutes, then recovers
   const partial = await getBrief(s.env);
   assert.equal(attempts, 2);
   assert.equal(partial.quality, 'degraded');
-  assert.match(partial.summary, /部分数据缺失：Crypto 走势/);
+  assert.match(partial.summary, /部分数据缺失：Crypto 走势（BTC）/);
+  assert.match(partial.html, /部分数据缺失：Crypto 走势（BTC）/);
   assert.equal(s.writes.at(-1).key, BRIEF_LATEST_KEY);
   assert.equal(s.writes.at(-1).options.expirationTtl, 300);
   now += 299999;
@@ -388,4 +389,52 @@ test('other missing sections also shorten the latest cache', async () => {
   assert.equal(report.quality, 'degraded');
   assert.match(report.summary, /油价、经济日程/);
   assert.equal(s.writes.at(-1).options.expirationTtl, 300);
+});
+
+test('brief starts five separate HTTP batches and waits for the slowest request in each', async () => {
+  const s = setup();
+  const original = globalThis.fetch;
+  const batches = [];
+  let active = 0;
+  mock.method(globalThis, 'fetch', async (url, options) => {
+    if (!active) batches.push([]);
+    const batch = batches.at(-1);
+    batch.push(decodeURIComponent(new URL(url).pathname.split('/').pop()));
+    active++;
+    try {
+      // Leave one request outstanding after the others have finished.
+      if (batch.length === 1) await new Promise(resolve => setImmediate(resolve));
+      return await original(url, options);
+    } finally { active--; }
+  });
+  await getBrief(s.env);
+  assert.deepEqual(batches.map(batch => batch.length), [3, 5, 5, 5, 6]);
+  assert.deepEqual(batches[0].slice(0, 2), ['markets', 'price']);
+  assert.deepEqual(batches[1], ['^GSPC', '^IXIC', 'DX-Y.NYB', '^TNX', '^VIX']);
+  assert.deepEqual([...batches[2], ...batches[3]], require('../src/stocks.ts').STOCK_SYMBOLS);
+});
+
+test('slow early batches do not skip later sources or publish before the final response', async () => {
+  const s = setup();
+  let now = Date.now();
+  mock.method(Date, 'now', () => now);
+  let publishedEarly;
+  const original = globalThis.fetch;
+  mock.method(globalThis, 'fetch', async (url, options) => {
+    const response = await original(url, options);
+    if (url.includes('simple/price')) now += 20000;
+    if (url.includes('www.bls.gov')) {
+      await new Promise(resolve => setImmediate(resolve));
+      publishedEarly = s.writes.some(w => w.key.startsWith(BRIEF_REPORT_PREFIX) || w.key === BRIEF_LATEST_KEY);
+    }
+    return response;
+  });
+  const report = await getBrief(s.env);
+  assert.equal(publishedEarly, false);
+  assert.equal(s.requests.length, 24);
+  assert.equal(report.quality, 'degraded');
+  assert.match(report.html, /部分数据缺失：油价、经济日程/);
+  assert.match(report.summary, /部分数据缺失：油价、经济日程/);
+  assert.equal(report.generatedAt, now);
+  assert.ok(s.requests.some(url => url.includes('www.bls.gov')));
 });

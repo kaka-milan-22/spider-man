@@ -84,6 +84,7 @@ const missing = '<p class="muted">本次数据获取失败，暂无数据。</p>
 
 export function renderBrief(data: BriefData, generatedAt: number): string {
   const timestamp = displayTime(generatedAt);
+  const missingSections = incomplete(data);
   const market = data.market ? renderQuoteCards(data.market, new Map(data.market.map(q => [q.symbol, q.trend || []])), generatedAt)
     + '<p class="footnote">变化相对前收盘。US 10Y 为收益率，1 bp = 0.01 个百分点。来源：Yahoo Finance，报价可能延迟。</p>' : missing;
   const crypto = data.crypto ? renderQuoteCards(data.crypto, data.cryptoTrends || new Map(), generatedAt)
@@ -124,17 +125,19 @@ export function renderBrief(data: BriefData, generatedAt: number): string {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><meta name="robots" content="noindex,nofollow"><title>每日市场简报 · ${timestamp}</title><style>${BRIEF_CSS}
 ${QUOTE_CARD_CSS}</style></head><body id="top"><main>
 <header><div class="brand">Spider-Man</div><h1>每日市场简报</h1><p class="meta">${timestamp.replace(/-/g, '.').replace(' ', ' · ')} UTC+8</p><div class="direction-key"><span class="up"><i aria-hidden="true"></i>上涨 +</span><span class="down"><i aria-hidden="true"></i>下跌 −</span></div><p class="intro">市场、关注资产与经济日程，一页看完。</p><p class="footnote">这是生成时的数据快照，价格与日程不会随页面刷新更新。具体报价时间以各数据源标注为准。</p></header>
+${missingSections.length ? '<div class="notice">部分数据缺失：' + escapeHtml(missingSections.join('、')) + '</div>' : ''}
 <nav aria-label="简报板块">${SECTIONS.map(([id, title], i) => `<a href="#${id}"${i === 0 ? ' aria-current="location"' : ''}>${title}</a>`).join('')}</nav>
 ${SECTIONS.map(([id, title, command]) => section(id, title, command, notes[id], bodies[id])).join('\n')}
-<footer><p>Spider-Man 每日市场简报 · 生成于 ${timestamp}</p><p>每日 11:00 更新；/brief 使用 24 小时内缓存。历史简报自生成起保留 7 天，群消息中的原链接可查看当时的快照。</p><a class="back" href="#top">返回顶部 ↑</a></footer></main><script src="/brief-nav.js" defer></script></body></html>`;
+<footer><p>Spider-Man 每日市场简报 · 生成于 ${timestamp}</p><p>每日 11:00 更新；/brief 完整简报缓存 24 小时，降级简报缓存 5 分钟。历史简报自生成起保留 7 天，群消息中的原链接可查看当时的快照。</p><a class="back" href="#top">返回顶部 ↑</a></footer></main><script src="/brief-nav.js" defer></script></body></html>`;
 }
 
 function incomplete(data: BriefData): string[] {
+  const missingTrends = CRYPTO_SYMBOLS.filter(c => !data.cryptoTrends?.has(c.id)).map(c => c.symbol);
   const quotesOk = (quotes: Array<{ price: number | null }> | null, count: number) =>
     quotes?.length === count && quotes.every(q => q.price !== null);
   return [
     !quotesOk(data.market, 5) && '市场概览', !quotesOk(data.crypto, CRYPTO_SYMBOLS.length) && 'Crypto',
-    CRYPTO_SYMBOLS.some(c => !data.cryptoTrends?.has(c.id)) && 'Crypto 走势',
+    missingTrends.length > 0 && 'Crypto 走势（' + missingTrends.join('、') + '）',
     !quotesOk(data.stocks, STOCK_SYMBOLS.length) && '股票', !data.exrate && '汇率',
     (!data.oil || !quotesOk(data.oil.international, 2) || !data.oil.philippines) && '油价',
     (!data.calendar || data.calendar.sources.some(s => !s.ok)) && '经济日程',
@@ -142,22 +145,34 @@ function incomplete(data: BriefData): string[] {
 }
 
 async function fetchData(env: Env): Promise<BriefData> {
+  // Each upstream owns its timeout. A slow batch must not skip later sources.
   const safe = async <T>(name: string, action: () => Promise<T>): Promise<T | null> => {
-    try { return await withTimeout(action, 12000); } catch { console.warn(`Brief source unavailable: ${name}`); return null; }
+    try { return await action(); }
+    catch { console.warn(`Brief source unavailable: ${name}`); return null; }
   };
-  // A newly generated brief always requests upstream data, including currency rates.
-  // Start both CoinGecko requests before the Yahoo fan-out fills the connection queue.
-  const [cryptoTrends, crypto, market, stocks, exrate, oil, calendar] = await Promise.all([
+
+  // Start each batch only after the previous one settles. Coinbase fallback
+  // uses at most four slots alongside the trend and exchange-rate requests.
+  const [cryptoTrends, crypto, exrate] = await Promise.all([
     safe('crypto trends', () => fetchBriefTrends(env.HN_STORIES, env.COINGECKO_API_KEY)),
     safe('crypto', () => fetchCryptoPrices({ coinGeckoApiKey: env.COINGECKO_API_KEY })),
-    safe('market', () => fetchMarketOverview(true)), safe('stocks', () => fetchStockPrices(true)),
     safe('exrate', () => {
       if (!env.CURRENCY_API_KEY?.trim()) throw new Error('Missing Currency API key');
       return fetchExchangeRates(env.CURRENCY_API_KEY.trim(), env.HN_STORIES, { forceRefresh: true });
     }),
+  ]);
+  const market = await safe('market', () => fetchMarketOverview(true));
+  const stocks: MarketQuote[] = [];
+  for (let start = 0; start < STOCK_SYMBOLS.length; start += 5) {
+    const symbols = STOCK_SYMBOLS.slice(start, start + 5);
+    const batch = await safe('stocks', () => fetchStockPrices(true, symbols));
+    if (batch) stocks.push(...batch);
+  }
+  // Two oil futures, one fuel source and three calendar sources.
+  const [oil, calendar] = await Promise.all([
     safe('oil', fetchOilPrices), safe('calendar', () => fetchCalendar(7)),
   ]);
-  return { market, crypto, stocks, exrate, oil, calendar, cryptoTrends: cryptoTrends?.trends, trendNotice: cryptoTrends?.notice };
+  return { market, crypto, stocks: stocks.length ? stocks : null, exrate, oil, calendar, cryptoTrends: cryptoTrends?.trends, trendNotice: cryptoTrends?.notice };
 }
 
 function validReport(value: unknown, now: number): value is BriefReport {
