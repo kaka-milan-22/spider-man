@@ -41,6 +41,8 @@ Crypto 与 stocks 统一使用三列表格：资产、USD 价格、涨跌幅。�
 
 每天 11:00 UTC+8 强制刷新简报与汇率，分五批依次请求 Crypto 与汇率、市场概览、前五只股票、后五只股票、油价与经济日程。各来源独立计时，全部批次结束后才生成简报，Telegram 和网页均列明缺失项。走势单次 timeout 为 5 秒，遇到临时故障且没有 Retry-After 时重试一次。只对缺失走势使用 48 小时内的完整批次，并标注时间和币种。价格不用旧数据。任何板块缺失或走势使用缓存时标记为 degraded，最新指针只保留 5 分钟，完整简报保留 24 小时。过期后下次调用 /brief 才重新生成。关注列表变化会使最新指针失效。历史链接保留 7 天，访问页面不会刷新或发群。
 
+简报顶部的 **数据缺失与重试记录** 随快照保留 7 天。用 Telegram 诊断编号在 Workers Logs 搜索 `traceId`，查看 `brief_degraded` 或 `brief_diagnostics` 的 issues，按 `crypto_trends_incomplete` 对照每次趋势请求。未收到 response headers 时发生 timeout，无法单凭这一条记录区分连接排队与上游延迟。
+
 Worker 最多等待 10 秒，收到 Cloudflare Workers KV 的快照写入确认后才发送链接。写入超时时，定时任务会向配置的 Telegram 群发送失败原因，Cloudflare 将该次任务记录为失败。最新简报指针仍使用缓存的 1 秒超时，指针更新失败时仍可发送已保存的快照。
 
 `BRIEF_BASE_URL` 设置为当前 Worker 的 HTTPS origin。网页凭随机链接访问，无需登录；不要公开转发链接。KV 是 eventual consistency：跨区域并发的首次请求可能重复生成，同一 isolate 内会合并并发请求。清空 KV 同时会让简报链接失效。

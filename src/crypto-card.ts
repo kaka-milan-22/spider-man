@@ -1,5 +1,6 @@
 import { CRYPTO_SYMBOLS, type CryptoPrice } from './crypto';
-import { readCache, writeCache } from './storage';
+import { requestFailure, type BriefDiagnostics, type SourceIssue } from './brief-diagnostics';
+import { withTimeout, writeCache } from './storage';
 import { escapeHtml, displayTime } from './display';
 import { MARKET_INSTRUMENTS, marketChange } from './market';
 import type { StockPrice } from './stocks';
@@ -60,19 +61,21 @@ function validPoints(points: unknown): points is number[] {
     && points.every(value => typeof value === 'number' && Number.isFinite(value) && value > 0);
 }
 
-async function fetchTrendBatch(apiKey: string | undefined, trends: Map<string, number[]>, attempt: number) {
+async function fetchTrendBatch(apiKey: string | undefined, trends: Map<string, number[]>, attempt: number, diagnostics?: BriefDiagnostics) {
   const startedAt = Date.now();
   const timeoutMs = 5000;
   const signal = AbortSignal.timeout(timeoutMs);
   let httpStatus: number | null = null;
   const issues = new Map<string, string>();
-  function warn(reason: string, details: Record<string, unknown> = {}) {
+  function warn(reason: string, details: Pick<SourceIssue, 'retryAfter' | 'seriesIssues'> = {}) {
     const missing = CRYPTO_SYMBOLS.filter(coin => !trends.has(coin.id));
-    console.warn({
-      event: 'crypto_trends_incomplete', attempt, reason, httpStatus, elapsedMs: Date.now() - startedAt, timeoutMs,
-      expectedCount: CRYPTO_SYMBOLS.length, validCount: CRYPTO_SYMBOLS.length - missing.length,
+    const issue: SourceIssue = {
+      source: 'CoinGecko 7d', attempt, reason, httpStatus, elapsedMs: Date.now() - startedAt, timeoutMs,
       missingSymbols: missing.map(coin => coin.symbol), ...details,
-    });
+    };
+    diagnostics?.issues.push(issue);
+    console.warn({ event: 'crypto_trends_incomplete', traceId: diagnostics?.traceId, ...issue,
+      expectedCount: CRYPTO_SYMBOLS.length, validCount: CRYPTO_SYMBOLS.length - missing.length });
   }
   try {
     const url = new URL('https://api.coingecko.com/api/v3/coins/markets');
@@ -82,7 +85,8 @@ async function fetchTrendBatch(apiKey: string | undefined, trends: Map<string, n
     const response = await fetch(url.href, { headers, redirect: 'error', signal });
     httpStatus = response.status;
     if (!response.ok) {
-      warn('http_error', { retryAfter: response.headers.get('retry-after') });
+      const retry = response.headers.get('retry-after');
+      warn('http_error', { retryAfter: retry && /^\d{1,9}$/.test(retry) ? retry : null });
       return !response.headers.has('retry-after') && (response.status >= 500 || [408, 429].includes(response.status));
     }
     const rows = await response.json() as { id: string; sparkline_in_7d?: { price?: unknown } }[];
@@ -106,9 +110,9 @@ async function fetchTrendBatch(apiKey: string | undefined, trends: Map<string, n
   } catch (error) {
     const errorName = error instanceof Error ? error.name : 'UnknownError';
     let reason = httpStatus === null ? 'fetch_error' : 'body_read_error';
-    if (signal.aborted || errorName === 'TimeoutError') reason = 'timeout';
+    if (signal.aborted || errorName === 'TimeoutError' || errorName === 'AbortError') reason = 'timeout';
     else if (error instanceof SyntaxError) reason = 'invalid_json';
-    warn(reason, { errorName });
+    warn(reason);
   }
   return trends.size < CRYPTO_SYMBOLS.length;
 }
@@ -123,11 +127,11 @@ const TREND_KEY = 'brief:crypto-trends:v1';
 const TREND_TTL = 48 * 3600;
 type TrendCache = { savedAt: number; series: Record<string, unknown> };
 
-export async function fetchBriefTrends(kv: KVNamespace, apiKey?: string) {
+export async function fetchBriefTrends(kv: KVNamespace, apiKey?: string, diagnostics?: BriefDiagnostics) {
   const trends = new Map<string, number[]>();
-  if (await fetchTrendBatch(apiKey, trends, 1)) {
+  if (await fetchTrendBatch(apiKey, trends, 1, diagnostics)) {
     await new Promise(resolve => setTimeout(resolve, 200));
-    await fetchTrendBatch(apiKey, trends, 2);
+    await fetchTrendBatch(apiKey, trends, 2, diagnostics);
   }
   // Only persist complete live batches. A fallback must never extend its own lifetime.
   if (trends.size === CRYPTO_SYMBOLS.length) {
@@ -135,7 +139,10 @@ export async function fetchBriefTrends(kv: KVNamespace, apiKey?: string) {
     await writeCache(() => kv.put(TREND_KEY, JSON.stringify(snapshot), { expirationTtl: TREND_TTL }));
     return { trends, notice: '' };
   }
-  const cached = await readCache(() => kv.get<TrendCache>(TREND_KEY, 'json'));
+  let cached: TrendCache | null = null;
+  let cacheReason = 'cache_miss';
+  try { cached = await withTimeout(() => kv.get<TrendCache>(TREND_KEY, 'json')); }
+  catch (error) { cacheReason = 'KV ' + requestFailure(error); }
   const now = Date.now();
   const symbols: string[] = [];
   let notice = '';
@@ -149,8 +156,12 @@ export async function fetchBriefTrends(kv: KVNamespace, apiKey?: string) {
     }
     if (symbols.length) notice = 'Crypto 走势使用 ' + displayTime(cached.savedAt) + ' UTC+8 的缓存（' + symbols.join('、') + '）';
   }
-  console.warn({ event: 'brief_crypto_trends_fallback', cachedSymbols: symbols,
-    missingSymbols: CRYPTO_SYMBOLS.filter(c => !trends.has(c.id)).map(c => c.symbol) });
+  const missingSymbols = CRYPTO_SYMBOLS.filter(c => !trends.has(c.id)).map(c => c.symbol);
+  if (missingSymbols.length) {
+    if (cached) cacheReason = now - cached.savedAt >= TREND_TTL * 1000 ? 'cache_expired' : 'invalid_cache_series';
+    diagnostics?.issues.push({ source: 'Crypto 走势 KV', reason: cacheReason, missingSymbols });
+  }
+  console.warn({ event: 'brief_crypto_trends_fallback', traceId: diagnostics?.traceId, cachedSymbols: symbols, missingSymbols });
   return { trends, notice };
 }
 

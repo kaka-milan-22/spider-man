@@ -1,3 +1,4 @@
+import { requestFailure } from './brief-diagnostics';
 import { fetchYahooQuote, type MarketQuote } from './yahoo-finance';
 
 export const PH_FUEL_SOURCE = 'https://gaswatchph.com/';
@@ -15,6 +16,7 @@ export interface PhilippineFuelPrices {
 export interface OilPrices {
   international: MarketQuote[];
   philippines: PhilippineFuelPrices | null;
+  fuelError?: string;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -58,7 +60,7 @@ export function parsePhilippineFuelPrices(html: string, now = Date.now()): Phili
   return null;
 }
 
-async function fetchPhilippineFuelPrices(): Promise<PhilippineFuelPrices | null> {
+async function fetchPhilippineFuelPrices(): Promise<Pick<OilPrices, 'philippines' | 'fuelError'>> {
   try {
     const options: RequestInit & { cache: 'no-store' } = {
       cache: 'no-store',
@@ -66,22 +68,21 @@ async function fetchPhilippineFuelPrices(): Promise<PhilippineFuelPrices | null>
       signal: AbortSignal.timeout(8000),
     };
     const response = await fetch(PH_FUEL_SOURCE, options);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) return { philippines: null, fuelError: `HTTP ${response.status}` };
     const prices = parsePhilippineFuelPrices(await response.text());
     if (!prices) console.warn('Philippine fuel source has no valid dated Metro Manila average');
-    return prices;
-  } catch {
-    console.warn('Philippine fuel price request failed');
-    return null;
+    return prices ? { philippines: prices } : { philippines: null, fuelError: '缺少有效日期或 Metro Manila 油价' };
+  } catch (error) {
+    return { philippines: null, fuelError: requestFailure(error) };
   }
 }
 
 export async function fetchOilPrices(): Promise<OilPrices> {
-  const [international, philippines] = await Promise.all([
+  const [international, fuel] = await Promise.all([
     Promise.all(OIL_SYMBOLS.map(({ symbol }) => fetchYahooQuote(symbol))),
     fetchPhilippineFuelPrices(),
   ]);
-  return { international, philippines };
+  return { international, ...fuel };
 }
 
 export function formatOilPrices(prices: OilPrices, now = Date.now()): string {

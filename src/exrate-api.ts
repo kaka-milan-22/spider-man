@@ -1,3 +1,4 @@
+import { requestFailure } from './brief-diagnostics';
 import { readCache, writeCache } from './storage';
 // API client for currencyapi.com to fetch USD exchange rates to 7 Asian currencies
 // - PHP, MYR, TWD, HKD, CNY, THB, VND
@@ -76,7 +77,7 @@ function normalizeRates(value: unknown): ExchangeRates | null {
   };
 }
 
-class ExchangeRateError extends Error {}
+export class ExchangeRateError extends Error {}
 
 async function readCachedRates(kv: KVNamespace): Promise<ExchangeRates | null> {
   try {
@@ -117,7 +118,7 @@ export async function fetchExchangeRates(
     });
 
     if (!resp.ok) {
-      throw new ExchangeRateError(`Currency API request failed: ${resp.status}`);
+      throw new ExchangeRateError(`Currency API HTTP ${resp.status}`);
     }
 
     const data = (await resp.json()) as CurrencyApiResponse;
@@ -125,7 +126,10 @@ export async function fetchExchangeRates(
       ...Object.fromEntries(CURRENCIES.map(currency => [currency, data?.data?.[currency]?.value])),
       updatedAt: formatUpdatedAt(data?.meta?.last_updated_at),
     });
-    if (!rates) throw new ExchangeRateError('Currency API response is missing valid exchange rates');
+    if (!rates) {
+      const missing = CURRENCIES.filter(code => !isValidRate(data?.data?.[code]?.value));
+      throw new ExchangeRateError('Currency API response is missing valid exchange rates: ' + missing.join(', '));
+    }
 
     await writeCache(() => kv.put(CACHE_KEY, JSON.stringify(rates), {
       expirationTtl: CACHE_TTL,
@@ -134,7 +138,7 @@ export async function fetchExchangeRates(
 
     return rates;
   } catch (error) {
-    const reason = error instanceof ExchangeRateError ? error.message : 'Currency API request failed';
+    const reason = error instanceof ExchangeRateError ? error.message : 'Currency API ' + requestFailure(error);
     console.error(reason);
     
     const cached = options.forceRefresh ? null : await readCachedRates(kv);
@@ -143,7 +147,7 @@ export async function fetchExchangeRates(
       return cached;
     }
     
-    throw new Error(reason);
+    throw new ExchangeRateError(reason);
   }
 }
 

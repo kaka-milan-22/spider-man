@@ -1,3 +1,4 @@
+import { requestFailure } from './brief-diagnostics';
 const COINBASE_API = 'https://api.exchange.coinbase.com/products';
 const COINGECKO_API = 'https://api.coingecko.com/api/v3/simple/price';
 const TIMEOUT_MS = 4000;
@@ -21,7 +22,7 @@ export interface CryptoPrice {
   error?: string;
 }
 interface GeckoQuote { usd?: unknown; usd_24h_change?: unknown; last_updated_at?: unknown }
-interface GeckoResult { quotes: CryptoPrice[]; retry: boolean; delay: number; error?: string }
+interface GeckoResult { quotes: CryptoPrice[]; retry: boolean; delay: number; error?: string; issues?: Map<string, string> }
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 function positive(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
@@ -52,20 +53,26 @@ async function fetchGecko(coins: Coin[], apiKey?: string): Promise<GeckoResult> 
     const data = await response.json() as Record<string, GeckoQuote>;
     const now = Date.now() / 1000;
     const quotes: CryptoPrice[] = [];
+    const issues = new Map<string, string>();
     for (const coin of coins) {
       const q = data?.[coin.id];
       if (!positive(q?.usd) || !positive(q?.last_updated_at)
         || !Number.isSafeInteger(q.last_updated_at) || now - q.last_updated_at > MAX_AGE_SECONDS
-        || q.last_updated_at - now > 30) continue;
+        || q.last_updated_at - now > 30) {
+        issues.set(coin.symbol, !q ? 'missing_row' : !positive(q.usd) ? 'invalid_price'
+          : !positive(q.last_updated_at) || !Number.isSafeInteger(q.last_updated_at) ? 'invalid_timestamp'
+          : now - q.last_updated_at > MAX_AGE_SECONDS ? 'stale_quote' : 'future_timestamp');
+        continue;
+      }
       quotes.push({ symbol: coin.symbol, price: q.usd,
         change24h: typeof q.usd_24h_change === 'number' && Number.isFinite(q.usd_24h_change) ? q.usd_24h_change : null,
         source: 'CoinGecko', updatedAt: q.last_updated_at });
     }
-    return { quotes, retry: true, delay: 500, error: 'CoinGecko quote unavailable or stale' };
-  } catch { return { quotes: [], retry: true, delay: 500, error: 'CoinGecko request failed' }; }
+    return { quotes, retry: true, delay: 500, issues };
+  } catch (error) { return { quotes: [], retry: true, delay: 500, error: 'CoinGecko ' + requestFailure(error) }; }
 }
 async function fetchCoinbase(coin: Coin, attempts: number): Promise<CryptoPrice> {
-  let reason = 'Coinbase request failed';
+  const failures: string[] = [];
   for (let attempt = 0; attempt < attempts; attempt++) {
     let delay = 500;
     try {
@@ -88,11 +95,12 @@ async function fetchCoinbase(coin: Coin, attempts: number): Promise<CryptoPrice>
     } catch (error) {
       // Never log raw fetch errors or credential-bearing request objects.
       const message = error instanceof Error ? error.message : '';
-      reason = /^Coinbase (HTTP [0-9]{3}|invalid quote)$/.test(message) ? message : 'Coinbase request failed';
+      failures.push(/^Coinbase (HTTP [0-9]{3}|invalid quote)$/.test(message) ? message : 'Coinbase ' + requestFailure(error));
       if (attempt + 1 < attempts && delay <= 1000) await pause(delay + Math.floor(Math.random() * 150));
       else break;
     }
   }
+  const reason = failures.join(' → ');
   console.warn('Crypto unavailable: ' + coin.symbol + ' (' + reason + ')');
   return { symbol: coin.symbol, price: null, change24h: null, error: reason };
 }
@@ -100,12 +108,17 @@ async function fetchCoinbase(coin: Coin, attempts: number): Promise<CryptoPrice>
 async function fetchPrices(coins: Coin[], options: { coinGeckoApiKey?: string }, useCoinbase = true): Promise<CryptoPrice[]> {
   const quotes = new Map<string, CryptoPrice>();
   let pending = coins;
+  const failures = new Map<string, string[]>();
   let primaryAttempts = 0;
   for (let round = 0; round < 2 && pending.length; round++) {
     const result = await fetchGecko(pending, options.coinGeckoApiKey);
     primaryAttempts++;
     for (const quote of result.quotes) quotes.set(quote.symbol, quote);
     pending = pending.filter(coin => !quotes.has(coin.symbol));
+    for (const coin of pending) {
+      const reason = result.error ?? 'CoinGecko ' + (result.issues?.get(coin.symbol) ?? 'missing_row');
+      failures.set(coin.symbol, [...(failures.get(coin.symbol) || []), reason]);
+    }
     if (!pending.length || !result.retry) break;
     if (round === 0) await pause(result.delay + Math.floor(Math.random() * 150));
   }
@@ -115,7 +128,10 @@ async function fetchPrices(coins: Coin[], options: { coinGeckoApiKey?: string },
     if (start > 0) await pause(600 + Math.floor(Math.random() * 150));
     const chunk = pending.slice(start, start + 4);
     const fallback = await Promise.all(chunk.map(coin => fetchCoinbase(coin, 3 - primaryAttempts)));
-    for (const quote of fallback) quotes.set(quote.symbol, quote);
+    for (const quote of fallback) {
+      if (quote.price === null) quote.error = [...(failures.get(quote.symbol) || []), quote.error].join(' → ');
+      quotes.set(quote.symbol, quote);
+    }
   }
   return coins.map(coin => quotes.get(coin.symbol) || { symbol: coin.symbol, price: null, change24h: null });
 }

@@ -145,6 +145,7 @@ export async function fetchCalendar(days = 7, now = Date.now()): Promise<Calenda
   if (days !== 7 && days !== 30) throw new Error('Calendar supports 7 or 30 days');
   const end = now + days * DAY;
   const results = await Promise.all((Object.entries(CALENDAR_SOURCES) as Array<[Source, string]>).map(async ([source, url]) => {
+    let parsing = false;
     try {
       const options: RequestInit & { cache: 'no-store' } = {
         cache: 'no-store', signal: AbortSignal.timeout(8000),
@@ -153,6 +154,7 @@ export async function fetchCalendar(days = 7, now = Date.now()): Promise<Calenda
       const response = await fetch(url, options);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const text = await response.text();
+      parsing = true;
       const events = source === 'BLS' ? parseBlsCalendar(text, end)
         : source === 'Fed' ? parseFedCalendar(text, now, end) : parseEiaCalendar(text, now, end);
       return { source, ok: true, events };
@@ -161,7 +163,7 @@ export async function fetchCalendar(days = 7, now = Date.now()): Promise<Calenda
       const message = error instanceof Error ? error.message : '';
       const reason = /^HTTP \d{3}$/.test(message) ? message
         : /cover requested/.test(message) ? '日程尚未覆盖查询期间'
-        : error instanceof Error && /timeout|abort/i.test(error.name) ? '请求超时' : '获取或解析失败';
+        : error instanceof Error && /timeout|abort/i.test(error.name) ? '请求超时' : parsing ? '日程格式异常' : '请求失败';
       return { source, ok: false, error: reason, events: [] as CalendarEvent[] };
     }
   }));

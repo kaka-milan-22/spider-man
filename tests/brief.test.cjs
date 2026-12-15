@@ -327,6 +327,8 @@ test('brief retries one timeout, caches a complete batch and labels fallback wit
   assert.equal(s.writes.at(-1).options.expirationTtl, 300);
   assert.match(fallback.summary, /Crypto 走势使用 .* UTC\+8 的缓存（ETH、/);
   assert.match(fallback.html, /Crypto 走势使用/);
+  assert.equal(fallback.diagnostics.issues[0].seriesIssues.ETH, 'missing_row');
+  assert.match(fallback.html, /未收到 response headers/);
   assert.equal(fallback.html.match(/<section id="crypto">([\s\S]*?)<\/section>/)[1].match(/<svg /g).length, 11);
   assert.equal(s.records.get(key), saved);
   now += 86400000;
@@ -334,6 +336,7 @@ test('brief retries one timeout, caches a complete batch and labels fallback wit
   assert.equal(calls, 6);
   assert.match(expired.summary, /部分数据缺失：.*Crypto 走势/);
   assert.doesNotMatch(expired.summary, /走势使用/);
+  assert.match(expired.html, /cache_expired/);
   assert.doesNotMatch(expired.html, /id="fill-BTC"/);
 });
 
@@ -437,4 +440,65 @@ test('slow early batches do not skip later sources or publish before the final r
   assert.match(report.summary, /部分数据缺失：油价、经济日程/);
   assert.equal(report.generatedAt, now);
   assert.ok(s.requests.some(url => url.includes('www.bls.gov')));
+});
+
+test('diagnostics survive KV reload and link Telegram, HTML and structured logs without exposing secrets', async () => {
+  const warn = mock.method(console, 'warn', () => {});
+  let calls = 0;
+  const s = setup(() => {
+    if (++calls === 1) throw new DOMException('private-payload', 'TimeoutError');
+    return new Response('private-payload', { status: 429, headers: { 'Retry-After': '60' } });
+  });
+  s.env.COINGECKO_API_KEY = 'private-key';
+  const original = globalThis.fetch;
+  mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.includes('currencyapi.com')) return new Response('private-payload', { status: 401 });
+    if (url.includes('/AAPL')) return new Response('private-payload');
+    if (url.includes('/TSLA')) throw new TypeError('private-payload');
+    if (url.includes('www.bls.gov')) return new Response('private-payload', { status: 403 });
+    return original(url, options);
+  });
+  const pending = [];
+  await worker.scheduled({ cron: '0 3 * * *' }, s.env, { waitUntil: promise => pending.push(promise) });
+  await Promise.all(pending);
+  const report = await readBrief(s.env.HN_STORIES, s.records.get(BRIEF_LATEST_KEY));
+  const { traceId, issues } = report.diagnostics;
+  assert.match(traceId, /^[a-f0-9]{12}$/);
+  assert.ok(s.messages[0].text.includes(traceId));
+  assert.ok(report.html.includes(traceId));
+  assert.match(report.html, /<details class="diagnostics">/);
+  const entries = warn.mock.calls.map(c => c.arguments[0]);
+  const degraded = entries.find(e => e.event === 'brief_degraded');
+  assert.equal(degraded.traceId, traceId);
+  assert.deepEqual(degraded.issues, issues);
+  assert.equal(entries.filter(e => e.event === 'crypto_trends_incomplete' && e.traceId === traceId).length, 2);
+  const attempts = issues.filter(i => i.source === 'CoinGecko 7d');
+  assert.deepEqual(attempts.map(i => [i.attempt, i.reason, i.httpStatus]), [[1, 'timeout', null], [2, 'http_error', 429]]);
+  assert.equal(attempts[0].timeoutMs, 5000);
+  assert.equal(attempts[1].retryAfter, '60');
+  assert.equal(attempts[1].missingSymbols.length, 11);
+  for (const [source, reason] of [
+    ['Currency API', 'HTTP 401'], ['Yahoo AAPL', 'invalid_json'], ['Yahoo TSLA', '请求失败'],
+    ['BLS', 'HTTP 403'], ['GasWatch PH', 'HTTP 503'], ['Crypto 走势 KV', 'cache_miss'],
+  ]) assert.ok(issues.some(i => i.source === source && i.reason.includes(reason)), source);
+  assert.doesNotMatch(JSON.stringify([entries, report]), /private-payload|private-key|test-currency-key/);
+  assert.ok(!JSON.stringify(entries).includes(report.id));
+});
+
+test('failed Crypto quotes preserve primary and fallback reasons for the affected symbol', async () => {
+  healthySources();
+  const s = setup();
+  const original = globalThis.fetch;
+  mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.includes('/simple/price')) {
+      const data = await (await original(url, options)).json();
+      data.bitcoin.last_updated_at -= 600;
+      return Response.json(data);
+    }
+    if (url.includes('/BTC-USD/stats')) return new Response('', { status: 503 });
+    return original(url, options);
+  });
+  const report = await getBrief(s.env);
+  assert.equal(report.quality, 'degraded');
+  assert.match(report.html, /Crypto BTC.*CoinGecko stale_quote → CoinGecko stale_quote → Coinbase HTTP 503/);
 });

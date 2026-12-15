@@ -7,7 +7,8 @@ import { STOCK_SYMBOLS, fetchStockPrices } from './stocks';
 import { fetchMarketOverview } from './market';
 import { fetchOilPrices, type OilPrices } from './oil';
 import { fetchCalendar, CALENDAR_SOURCES, type CalendarResult } from './calendar';
-import { fetchExchangeRates, type ExchangeRates } from './exrate-api';
+import { renderDiagnostics, requestFailure, type BriefDiagnostics } from './brief-diagnostics';
+import { ExchangeRateError, fetchExchangeRates, type ExchangeRates } from './exrate-api';
 import type { MarketQuote } from './yahoo-finance';
 import { sendMessage } from './telegram';
 import { BRIEF_CSS, BRIEF_NAV_SCRIPT } from './brief-style';
@@ -40,6 +41,7 @@ const CURRENCIES = [
 ] as const;
 
 export interface BriefData {
+  diagnostics?: BriefDiagnostics;
   market: MarketQuote[] | null;
   crypto: CryptoPrice[] | null;
   trendNotice?: string;
@@ -50,6 +52,7 @@ export interface BriefData {
   calendar: CalendarResult | null;
 }
 export interface BriefReport {
+  diagnostics?: BriefDiagnostics;
   version: 1;
   id: string;
   generatedAt: number;
@@ -126,6 +129,7 @@ export function renderBrief(data: BriefData, generatedAt: number): string {
 ${QUOTE_CARD_CSS}</style></head><body id="top"><main>
 <header><div class="brand">Spider-Man</div><h1>每日市场简报</h1><p class="meta">${timestamp.replace(/-/g, '.').replace(' ', ' · ')} UTC+8</p><div class="direction-key"><span class="up"><i aria-hidden="true"></i>上涨 +</span><span class="down"><i aria-hidden="true"></i>下跌 −</span></div><p class="intro">市场、关注资产与经济日程，一页看完。</p><p class="footnote">这是生成时的数据快照，价格与日程不会随页面刷新更新。具体报价时间以各数据源标注为准。</p></header>
 ${missingSections.length ? '<div class="notice">部分数据缺失：' + escapeHtml(missingSections.join('、')) + '</div>' : ''}
+${renderDiagnostics(data.diagnostics)}
 <nav aria-label="简报板块">${SECTIONS.map(([id, title], i) => `<a href="#${id}"${i === 0 ? ' aria-current="location"' : ''}>${title}</a>`).join('')}</nav>
 ${SECTIONS.map(([id, title, command]) => section(id, title, command, notes[id], bodies[id])).join('\n')}
 <footer><p>Spider-Man 每日市场简报 · 生成于 ${timestamp}</p><p>每日 11:00 更新；/brief 完整简报缓存 24 小时，降级简报缓存 5 分钟。历史简报自生成起保留 7 天，群消息中的原链接可查看当时的快照。</p><a class="back" href="#top">返回顶部 ↑</a></footer></main><script src="/brief-nav.js" defer></script></body></html>`;
@@ -144,20 +148,24 @@ function incomplete(data: BriefData): string[] {
   ].filter((item): item is string => typeof item === 'string');
 }
 
-async function fetchData(env: Env): Promise<BriefData> {
+async function fetchData(env: Env, diagnostics: BriefDiagnostics): Promise<BriefData> {
+  const { issues } = diagnostics;
   // Each upstream owns its timeout. A slow batch must not skip later sources.
   const safe = async <T>(name: string, action: () => Promise<T>): Promise<T | null> => {
     try { return await action(); }
-    catch { console.warn(`Brief source unavailable: ${name}`); return null; }
+    catch (error) {
+      issues.push({ source: name, reason: error instanceof ExchangeRateError ? error.message : requestFailure(error) });
+      return null;
+    }
   };
 
   // Start each batch only after the previous one settles. Coinbase fallback
   // uses at most four slots alongside the trend and exchange-rate requests.
   const [cryptoTrends, crypto, exrate] = await Promise.all([
-    safe('crypto trends', () => fetchBriefTrends(env.HN_STORIES, env.COINGECKO_API_KEY)),
+    safe('CoinGecko 7d', () => fetchBriefTrends(env.HN_STORIES, env.COINGECKO_API_KEY, diagnostics)),
     safe('crypto', () => fetchCryptoPrices({ coinGeckoApiKey: env.COINGECKO_API_KEY })),
-    safe('exrate', () => {
-      if (!env.CURRENCY_API_KEY?.trim()) throw new Error('Missing Currency API key');
+    safe('Currency API', () => {
+      if (!env.CURRENCY_API_KEY?.trim()) throw new ExchangeRateError('未配置汇率服务凭据');
       return fetchExchangeRates(env.CURRENCY_API_KEY.trim(), env.HN_STORIES, { forceRefresh: true });
     }),
   ]);
@@ -165,14 +173,39 @@ async function fetchData(env: Env): Promise<BriefData> {
   const stocks: MarketQuote[] = [];
   for (let start = 0; start < STOCK_SYMBOLS.length; start += 5) {
     const symbols = STOCK_SYMBOLS.slice(start, start + 5);
-    const batch = await safe('stocks', () => fetchStockPrices(true, symbols));
-    if (batch) stocks.push(...batch);
+    const batch = await safe('Yahoo ' + symbols.join('/'), () => fetchStockPrices(true, symbols));
+    if (batch) {
+      stocks.push(...batch);
+      const missingSymbols = symbols.filter(symbol => !batch.some(q => q.symbol === symbol));
+      if (missingSymbols.length) issues.push({ source: 'Yahoo', reason: 'missing_row', missingSymbols });
+    }
   }
   // Two oil futures, one fuel source and three calendar sources.
   const [oil, calendar] = await Promise.all([
     safe('oil', fetchOilPrices), safe('calendar', () => fetchCalendar(7)),
   ]);
-  return { market, crypto, stocks: stocks.length ? stocks : null, exrate, oil, calendar, cryptoTrends: cryptoTrends?.trends, trendNotice: cryptoTrends?.notice };
+  function checkYahoo(quote: MarketQuote, expectTrend: boolean) {
+    const source = 'Yahoo ' + quote.symbol;
+    if (quote.price === null) issues.push({ source, reason: quote.error || 'missing_price' });
+    else {
+      if (quote.changePercent === null) issues.push({ source, reason: '缺少有效前收盘价' });
+      if (expectTrend && (quote.trend?.length ?? 0) < 2) {
+        issues.push({ source, reason: '走势有效数据点不足 2 个' });
+      }
+    }
+  }
+  for (const quote of [...(market ?? []), ...stocks]) checkYahoo(quote, true);
+  for (const quote of oil?.international ?? []) checkYahoo(quote, false);
+  for (const quote of crypto ?? []) {
+    if (quote.price === null) issues.push({ source: 'Crypto ' + quote.symbol, reason: quote.error || 'missing_price' });
+    else if (quote.change24h === null) issues.push({ source: (quote.source ?? 'Crypto') + ' ' + quote.symbol, reason: '缺少有效 24h 涨跌数据' });
+  }
+  if (oil && !oil.philippines) issues.push({ source: 'GasWatch PH', reason: oil.fuelError || 'missing_fuel_prices' });
+  for (const entry of calendar?.sources ?? []) {
+    if (!entry.ok) issues.push({ source: entry.source, reason: entry.error || 'missing_calendar' });
+  }
+  return { market, crypto, stocks: stocks.length ? stocks : null, exrate, oil, calendar, diagnostics,
+    cryptoTrends: cryptoTrends?.trends, trendNotice: cryptoTrends?.notice };
 }
 
 function validReport(value: unknown, now: number): value is BriefReport {
@@ -193,7 +226,9 @@ function latestTtl(report: BriefReport): number {
 }
 
 async function generateBrief(env: Env): Promise<BriefReport> {
-  const data = await fetchData(env);
+  const trace: BriefDiagnostics = { traceId: crypto.randomUUID().replace(/-/g, '').slice(0, 12), issues: [] };
+  const data = await fetchData(env, trace);
+  const diagnostics = trace.issues.length ? trace : undefined;
   const generatedAt = Date.now();
   const missingSections = incomplete(data);
   const btc = data.crypto?.find(q => q.symbol === 'BTC');
@@ -204,14 +239,17 @@ async function generateBrief(env: Env): Promise<BriefReport> {
     '', '市场概览 · Crypto · 股票', 'USD 汇率 · 原油与油价 · 经济日程',
     ...(missingSections.length ? ['', `⚠️ 部分数据缺失：${missingSections.join('、')}`] : []),
     ...(data.trendNotice ? ['⚠️ ' + data.trendNotice] : []),
+    ...(diagnostics ? ['诊断编号 ' + diagnostics.traceId + ' · 详情见简报顶部'] : []),
     '', '点击下方按钮查看完整简报。', '历史简报保留 7 天，原链接可查看当时的快照。',
   ].join('\n');
   const quality = missingSections.length || data.trendNotice ? 'degraded' : 'complete';
   if (quality === 'degraded') {
-    console.warn({ event: 'brief_degraded', missingSections, cachedTrends: !!data.trendNotice,
+    console.warn({ event: 'brief_degraded', ...trace, missingSections, cachedTrends: !!data.trendNotice,
       latestTtl: BRIEF_DEGRADED_TTL });
+  } else if (diagnostics) {
+    console.log({ event: 'brief_diagnostics', ...trace });
   }
-  const report: BriefReport = { version: 1, quality, id: crypto.randomUUID(), generatedAt, html: renderBrief(data, generatedAt), summary };
+  const report: BriefReport = { version: 1, quality, diagnostics, id: crypto.randomUUID(), generatedAt, html: renderBrief(data, generatedAt), summary };
   // Keep immutable snapshots so previous Telegram buttons never open a different report.
   try {
     await withTimeout(
@@ -259,7 +297,7 @@ export async function sendBrief(env: Env, forceRefresh = false, requestOrigin?: 
     disableLinkPreview: true,
     button: { text: '查看完整简报', url },
   });
-  console.log({ event: 'brief_sent', quality: report.quality, generatedAt: report.generatedAt });
+  console.log({ event: 'brief_sent', traceId: report.diagnostics?.traceId, quality: report.quality, generatedAt: report.generatedAt });
   return url;
 }
 

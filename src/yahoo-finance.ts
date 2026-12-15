@@ -1,3 +1,4 @@
+import { requestFailure } from './brief-diagnostics';
 const YAHOO_CHART_API = 'https://query1.finance.yahoo.com/v8/finance/chart';
 
 export interface MarketQuote {
@@ -60,15 +61,11 @@ export async function fetchYahooQuote(symbol: string, intraday = false): Promise
       || !positiveNumber(meta.regularMarketPrice) || !positiveNumber(meta.regularMarketTime)
       || !Number.isSafeInteger(meta.regularMarketTime)
       || !Number.isFinite(new Date(meta.regularMarketTime * 1000).getTime())) {
-      console.warn('Invalid Yahoo market quote', {
-        symbol,
-        chartError: Boolean(data?.chart?.error),
-        receivedSymbol: meta?.symbol,
-        currency: meta?.currency,
-        regularMarketPrice: meta?.regularMarketPrice,
-        regularMarketTime: meta?.regularMarketTime,
-      });
-      return { ...unavailable, error: '报价缺失或格式异常' };
+      const reason = data?.chart?.error ? 'chart_error' : !meta ? 'missing_meta'
+        : meta.symbol !== symbol ? 'symbol_mismatch' : meta.currency !== 'USD' ? 'currency_mismatch'
+        : !positiveNumber(meta.regularMarketPrice) ? 'invalid_price' : 'invalid_timestamp';
+      console.warn('Invalid Yahoo market quote', { symbol, reason });
+      return { ...unavailable, error: reason };
     }
 
     const change = positiveNumber(meta.chartPreviousClose)
@@ -84,6 +81,6 @@ export async function fetchYahooQuote(symbol: string, intraday = false): Promise
     };
   } catch (error) {
     console.warn(`Market quote request failed for ${symbol}`);
-    return { ...unavailable, error: error instanceof Error && /timeout|abort/i.test(error.name) ? '请求超时' : '请求失败' };
+    return { ...unavailable, error: requestFailure(error) };
   }
 }
