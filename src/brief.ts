@@ -11,12 +11,13 @@ import { fetchExchangeRates, type ExchangeRates } from './exrate-api';
 import type { MarketQuote } from './yahoo-finance';
 import { sendMessage } from './telegram';
 import { BRIEF_CSS, BRIEF_NAV_SCRIPT } from './brief-style';
-import { fetchCryptoTrends, QUOTE_CARD_CSS, renderQuoteCards } from './crypto-card';
+import { fetchBriefTrends, QUOTE_CARD_CSS, renderQuoteCards } from './crypto-card';
 
 export const BRIEF_TTL = 86400;
+export const BRIEF_DEGRADED_TTL = 300;
 export const BRIEF_RETENTION_TTL = 7 * 86400;
-// Refresh the latest report after the card layout change; historical snapshots stay readable.
-export const BRIEF_LATEST_KEY = 'brief:v5:latest';
+// Ignore old pointers without quality metadata; historical snapshots stay readable.
+export const BRIEF_LATEST_KEY = 'brief:v6:latest';
 export const BRIEF_REPORT_PREFIX = 'brief:v1:report:';
 const BRIEF_SNAPSHOT_WRITE_TIMEOUT_MS = 10_000;
 
@@ -41,6 +42,7 @@ const CURRENCIES = [
 export interface BriefData {
   market: MarketQuote[] | null;
   crypto: CryptoPrice[] | null;
+  trendNotice?: string;
   cryptoTrends?: Map<string, number[]> | null;
   stocks: MarketQuote[] | null;
   exrate: ExchangeRates | null;
@@ -53,6 +55,7 @@ export interface BriefReport {
   generatedAt: number;
   html: string;
   summary: string;
+  quality?: 'complete' | 'degraded'; // Historical v1 snapshots may omit this.
 }
 
 function number(value: number | null | undefined, digits = 2): string {
@@ -84,6 +87,7 @@ export function renderBrief(data: BriefData, generatedAt: number): string {
   const market = data.market ? renderQuoteCards(data.market, new Map(data.market.map(q => [q.symbol, q.trend || []])), generatedAt)
     + '<p class="footnote">变化相对前收盘。US 10Y 为收益率，1 bp = 0.01 个百分点。来源：Yahoo Finance，报价可能延迟。</p>' : missing;
   const crypto = data.crypto ? renderQuoteCards(data.crypto, data.cryptoTrends || new Map(), generatedAt)
+    + (data.trendNotice ? '<div class="notice">' + escapeHtml(data.trendNotice) + '</div>' : '')
     + '<p class="footnote">CoinGecko 聚合 USD 行情为主，Coinbase USD 报价为备用；不同来源的数值可能略有差异。PAXG 为 PAX Gold，价格单位为 USD / token。每个币种合计最多尝试 3 次，失败显示“暂无报价”，不使用旧价格兜底。</p>' : missing;
   const stocks = data.stocks ? renderQuoteCards(data.stocks, new Map(data.stocks.map(q => [q.symbol, q.trend || []])), generatedAt)
     + '<p class="footnote">来源：Yahoo Finance · regular trading session，休市时显示最近一次报价。ANT 为 Anthropic；尚无实际交易报价时显示“暂无报价”。</p>' : missing;
@@ -130,6 +134,7 @@ function incomplete(data: BriefData): string[] {
     quotes?.length === count && quotes.every(q => q.price !== null);
   return [
     !quotesOk(data.market, 5) && '市场概览', !quotesOk(data.crypto, CRYPTO_SYMBOLS.length) && 'Crypto',
+    CRYPTO_SYMBOLS.some(c => !data.cryptoTrends?.has(c.id)) && 'Crypto 走势',
     !quotesOk(data.stocks, STOCK_SYMBOLS.length) && '股票', !data.exrate && '汇率',
     (!data.oil || !quotesOk(data.oil.international, 2) || !data.oil.philippines) && '油价',
     (!data.calendar || data.calendar.sources.some(s => !s.ok)) && '经济日程',
@@ -141,16 +146,18 @@ async function fetchData(env: Env): Promise<BriefData> {
     try { return await withTimeout(action, 12000); } catch { console.warn(`Brief source unavailable: ${name}`); return null; }
   };
   // A newly generated brief always requests upstream data, including currency rates.
-  const [market, crypto, stocks, exrate, oil, calendar, cryptoTrends] = await Promise.all([
-    safe('market', () => fetchMarketOverview(true)), safe('crypto', () => fetchCryptoPrices({ coinGeckoApiKey: env.COINGECKO_API_KEY })), safe('stocks', () => fetchStockPrices(true)),
+  // Start both CoinGecko requests before the Yahoo fan-out fills the connection queue.
+  const [cryptoTrends, crypto, market, stocks, exrate, oil, calendar] = await Promise.all([
+    safe('crypto trends', () => fetchBriefTrends(env.HN_STORIES, env.COINGECKO_API_KEY)),
+    safe('crypto', () => fetchCryptoPrices({ coinGeckoApiKey: env.COINGECKO_API_KEY })),
+    safe('market', () => fetchMarketOverview(true)), safe('stocks', () => fetchStockPrices(true)),
     safe('exrate', () => {
       if (!env.CURRENCY_API_KEY?.trim()) throw new Error('Missing Currency API key');
       return fetchExchangeRates(env.CURRENCY_API_KEY.trim(), env.HN_STORIES, { forceRefresh: true });
     }),
     safe('oil', fetchOilPrices), safe('calendar', () => fetchCalendar(7)),
-    safe('crypto trends', () => fetchCryptoTrends(env.COINGECKO_API_KEY)),
   ]);
-  return { market, crypto, stocks, exrate, oil, calendar, cryptoTrends };
+  return { market, crypto, stocks, exrate, oil, calendar, cryptoTrends: cryptoTrends?.trends, trendNotice: cryptoTrends?.notice };
 }
 
 function validReport(value: unknown, now: number): value is BriefReport {
@@ -166,6 +173,10 @@ export async function readBrief(kv: KVNamespace, id: string, now = Date.now()): 
   return validReport(report, now) && report.id === id ? report : null;
 }
 
+function latestTtl(report: BriefReport): number {
+  return report.quality === 'complete' ? BRIEF_TTL : BRIEF_DEGRADED_TTL;
+}
+
 async function generateBrief(env: Env): Promise<BriefReport> {
   const data = await fetchData(env);
   const generatedAt = Date.now();
@@ -177,9 +188,15 @@ async function generateBrief(env: Env): Promise<BriefReport> {
     data.exrate ? `1 USD = ${number(data.exrate.PHP)} PHP / ${number(data.exrate.CNY)} CNY` : 'USD 汇率：暂无',
     '', '市场概览 · Crypto · 股票', 'USD 汇率 · 原油与油价 · 经济日程',
     ...(missingSections.length ? ['', `⚠️ 部分数据缺失：${missingSections.join('、')}`] : []),
+    ...(data.trendNotice ? ['⚠️ ' + data.trendNotice] : []),
     '', '点击下方按钮查看完整简报。', '历史简报保留 7 天，原链接可查看当时的快照。',
   ].join('\n');
-  const report: BriefReport = { version: 1, id: crypto.randomUUID(), generatedAt, html: renderBrief(data, generatedAt), summary };
+  const quality = missingSections.length || data.trendNotice ? 'degraded' : 'complete';
+  if (quality === 'degraded') {
+    console.warn({ event: 'brief_degraded', missingSections, cachedTrends: !!data.trendNotice,
+      latestTtl: BRIEF_DEGRADED_TTL });
+  }
+  const report: BriefReport = { version: 1, quality, id: crypto.randomUUID(), generatedAt, html: renderBrief(data, generatedAt), summary };
   // Keep immutable snapshots so previous Telegram buttons never open a different report.
   try {
     await withTimeout(
@@ -190,7 +207,7 @@ async function generateBrief(env: Env): Promise<BriefReport> {
     if (error instanceof Error && error.name === 'TimeoutError') throw new BriefSnapshotTimeoutError();
     throw error;
   }
-  await writeCache(() => env.HN_STORIES.put(BRIEF_LATEST_KEY, report.id, { expirationTtl: BRIEF_TTL }));
+  await writeCache(() => env.HN_STORIES.put(BRIEF_LATEST_KEY, report.id, { expirationTtl: latestTtl(report) }));
   return report;
 }
 
@@ -201,7 +218,7 @@ export async function getBrief(env: Env, forceRefresh = false): Promise<BriefRep
   const id = await readCache(() => env.HN_STORIES.get(BRIEF_LATEST_KEY));
   if (id) {
     const cached = await readCache(() => readBrief(env.HN_STORIES, id));
-    if (cached && Date.now() - cached.generatedAt < BRIEF_TTL * 1000) return cached;
+    if (cached && Date.now() - cached.generatedAt < latestTtl(cached) * 1000) return cached;
   }
   const pending = inFlight.get(env.HN_STORIES);
   if (pending) return pending;
@@ -227,6 +244,7 @@ export async function sendBrief(env: Env, forceRefresh = false, requestOrigin?: 
     disableLinkPreview: true,
     button: { text: '查看完整简报', url },
   });
+  console.log({ event: 'brief_sent', quality: report.quality, generatedAt: report.generatedAt });
   return url;
 }
 

@@ -1,11 +1,2 @@
 #!/bin/bash
-
-set -e
-
-echo "🚀 Syncing to Cloudflare..."
-
-npm run typecheck
-npm test
-npm run deploy -- "$@"
-
-echo "✅ Done!"
+exec bash "$(dirname "$0")/deploy.sh" "$@"

@@ -1,4 +1,5 @@
 import { CRYPTO_SYMBOLS, type CryptoPrice } from './crypto';
+import { readCache, writeCache } from './storage';
 import { escapeHtml, displayTime } from './display';
 import { MARKET_INSTRUMENTS, marketChange } from './market';
 import type { StockPrice } from './stocks';
@@ -54,17 +55,21 @@ export function stockQuoteTime(prices: CardQuote[]): string {
   return (first === last ? first : first + ' - ' + last) + ' UTC+8';
 }
 
-export async function fetchCryptoTrends(apiKey?: string): Promise<Map<string, number[]>> {
-  const trends = new Map<string, number[]>();
+function validPoints(points: unknown): points is number[] {
+  return Array.isArray(points) && points.length >= 2 && points.length <= 200
+    && points.every(value => typeof value === 'number' && Number.isFinite(value) && value > 0);
+}
+
+async function fetchTrendBatch(apiKey: string | undefined, trends: Map<string, number[]>, attempt: number) {
   const startedAt = Date.now();
-  const timeoutMs = 2500;
+  const timeoutMs = 5000;
   const signal = AbortSignal.timeout(timeoutMs);
   let httpStatus: number | null = null;
   const issues = new Map<string, string>();
   function warn(reason: string, details: Record<string, unknown> = {}) {
     const missing = CRYPTO_SYMBOLS.filter(coin => !trends.has(coin.id));
     console.warn({
-      event: 'crypto_trends_incomplete', reason, httpStatus, elapsedMs: Date.now() - startedAt, timeoutMs,
+      event: 'crypto_trends_incomplete', attempt, reason, httpStatus, elapsedMs: Date.now() - startedAt, timeoutMs,
       expectedCount: CRYPTO_SYMBOLS.length, validCount: CRYPTO_SYMBOLS.length - missing.length,
       missingSymbols: missing.map(coin => coin.symbol), ...details,
     });
@@ -78,19 +83,19 @@ export async function fetchCryptoTrends(apiKey?: string): Promise<Map<string, nu
     httpStatus = response.status;
     if (!response.ok) {
       warn('http_error', { retryAfter: response.headers.get('retry-after') });
-      return trends;
+      return !response.headers.has('retry-after') && (response.status >= 500 || [408, 429].includes(response.status));
     }
     const rows = await response.json() as { id: string; sparkline_in_7d?: { price?: unknown } }[];
     if (!Array.isArray(rows)) {
       warn('unexpected_response_shape');
-      return trends;
+      return true;
     }
     for (const row of rows) {
       const points = row?.sparkline_in_7d?.price;
       if (!row || !CRYPTO_SYMBOLS.some(coin => coin.id === row.id)) continue;
       if (!Array.isArray(points)) issues.set(row.id, 'missing_prices');
       else if (points.length < 2 || points.length > 200) issues.set(row.id, 'invalid_point_count');
-      else if (!points.every(value => typeof value === 'number' && Number.isFinite(value) && value > 0)) issues.set(row.id, 'invalid_price');
+      else if (!validPoints(points)) issues.set(row.id, 'invalid_price');
       else trends.set(row.id, points);
     }
     if (trends.size < CRYPTO_SYMBOLS.length) {
@@ -105,7 +110,48 @@ export async function fetchCryptoTrends(apiKey?: string): Promise<Map<string, nu
     else if (error instanceof SyntaxError) reason = 'invalid_json';
     warn(reason, { errorName });
   }
+  return trends.size < CRYPTO_SYMBOLS.length;
+}
+
+export async function fetchCryptoTrends(apiKey?: string) {
+  const trends = new Map<string, number[]>();
+  await fetchTrendBatch(apiKey, trends, 1);
   return trends;
+}
+
+const TREND_KEY = 'brief:crypto-trends:v1';
+const TREND_TTL = 48 * 3600;
+type TrendCache = { savedAt: number; series: Record<string, unknown> };
+
+export async function fetchBriefTrends(kv: KVNamespace, apiKey?: string) {
+  const trends = new Map<string, number[]>();
+  if (await fetchTrendBatch(apiKey, trends, 1)) {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await fetchTrendBatch(apiKey, trends, 2);
+  }
+  // Only persist complete live batches. A fallback must never extend its own lifetime.
+  if (trends.size === CRYPTO_SYMBOLS.length) {
+    const snapshot = { savedAt: Date.now(), series: Object.fromEntries(trends) };
+    await writeCache(() => kv.put(TREND_KEY, JSON.stringify(snapshot), { expirationTtl: TREND_TTL }));
+    return { trends, notice: '' };
+  }
+  const cached = await readCache(() => kv.get<TrendCache>(TREND_KEY, 'json'));
+  const now = Date.now();
+  const symbols: string[] = [];
+  let notice = '';
+  if (cached && Number.isFinite(cached.savedAt) && cached.savedAt <= now && now - cached.savedAt < TREND_TTL * 1000) {
+    for (const { id, symbol } of CRYPTO_SYMBOLS) {
+      const points = cached.series?.[id];
+      if (!trends.has(id) && validPoints(points)) {
+        trends.set(id, points);
+        symbols.push(symbol);
+      }
+    }
+    if (symbols.length) notice = 'Crypto 走势使用 ' + displayTime(cached.savedAt) + ' UTC+8 的缓存（' + symbols.join('、') + '）';
+  }
+  console.warn({ event: 'brief_crypto_trends_fallback', cachedSymbols: symbols,
+    missingSymbols: CRYPTO_SYMBOLS.filter(c => !trends.has(c.id)).map(c => c.symbol) });
+  return { trends, notice };
 }
 
 export function formatCryptoCard(quote: CryptoPrice): string {

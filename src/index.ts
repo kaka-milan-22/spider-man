@@ -123,7 +123,6 @@ async function handleScheduled(env: Env): Promise<void> {
     }
     throw error;
   }
-  console.log('Fresh market brief sent successfully');
 }
 
 async function handleHNDigest(env: Env): Promise<void> {

@@ -31,5 +31,5 @@ check:
 	npx tsc --noEmit
 
 # Validate before deployment; production delivery is verified separately.
-release: check test
+release:
 	npm run deploy

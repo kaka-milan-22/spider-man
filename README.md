@@ -1,7 +1,7 @@
 # Spider-Man Telegram Bot
 
 A TypeScript Cloudflare Worker for group news, market quotes and economic calendars.
-It sends a Hacker News digest daily at **10:30 UTC+8** and a fresh market brief at **11:00 UTC+8**. `/brief` reuses the latest report for 24 hours; individual queries remain available.
+It sends a Hacker News digest daily at **10:30 UTC+8** and a fresh market brief at **11:00 UTC+8**. `/brief` reuses complete reports for 24 hours and degraded reports for 5 minutes; individual queries remain available.
 
 [English](README.md) · [简体中文](i18n/README.zh-CN.md) · [Changelog](CHANGELOG.md)
 
@@ -11,7 +11,7 @@ Public commands work for every member of the configured group. Commands from oth
 
 | Command | Result | Application cache |
 | --- | --- | --- |
-| `/brief` | Mobile market brief; scheduled refresh bypasses cache | Latest: 24 hours; history: 7 days |
+| `/brief` | Mobile market brief; scheduled refresh bypasses cache | Complete: 24 hours; degraded: 5 minutes; history: 7 days |
 | `/top10hn` | Top 10 valid stories in the order supplied by Hacker News | 2 hours |
 | `/top10ars` | Latest 10 Ars Technica RSS articles, with excerpts and dates | 2 hours |
 | `/btc` | CoinGecko USD batch quotes with Coinbase fallback; unavailable pairs remain visible | None |
@@ -39,7 +39,7 @@ The report contains market overview, Crypto (including PAXG), stocks, USD rates,
 
 Crypto and stocks embed the same clickable quote cards and sparklines as the standalone quote pages. All logos and chart data are embedded in the seven-day brief snapshot. Timestamps appear below the symbol in muted text, without a “报价时间：” prefix or a separate full-width row. Crypto uses the source timestamp when available, otherwise the report generation time; the report header states UTC+8 once. Crypto changes cover 24 hours; stock changes are relative to the previous session's close.
 
-At 11:00 UTC+8 the scheduled job requests fresh upstream data, bypassing both report and currency caches, and replaces the 24-hour report cache. `/brief` reads the cache; only a miss or expiry generates a report. Watchlist updates invalidate the latest-report cache while preserving historical links. Each immutable historical report is retained for 7 days; the latest-report cache still expires after 24 hours. Opening a page never fetches upstream data or sends messages. Partial source failures are marked explicitly; old data is not substituted.
+At 11:00 UTC+8 the scheduled job bypasses the latest report and currency caches. Crypto prices and 7-day trends start first. A trend batch has a 5-second timeout and one retry for transient failures without Retry-After. Missing series can use a labeled complete batch saved within 48 hours. Prices remain live-only. Missing sections or cached trends mark the report degraded and shorten the latest pointer from 24 hours to 5 minutes. The next /brief after expiry regenerates on demand. Watchlist changes invalidate the latest pointer. Historical links retain immutable snapshots for 7 days. Opening a page never fetches upstream data or sends messages.
 
 The Worker waits up to 10 seconds for Cloudflare Workers KV to confirm the report snapshot write before sending its link. If that write times out, the scheduled job sends a plain error notice to the configured Telegram group and Cloudflare records the job as failed. The latest-report pointer uses the one-second cache deadline. A pointer write failure still allows the Worker to send the saved snapshot.
 
@@ -220,9 +220,7 @@ npm run telegram:setup  # Configure Webhook and command menus
 ```
 
 `npm run trigger` is an alias for scheduled local development; it does not invoke production. Use Cron Triggers in Local Explorer (`/cdn-cgi/local/explorer`) or request `/cdn-cgi/local/scheduled?cron=30+2+*+*+*` for HN and `/cdn-cgi/local/scheduled?cron=0+3+*+*+*` for the market brief.
-`npm run deploy` first runs the production build and stops if it fails.
-
-`sync.sh` validates and deploys, and `deploy.sh` installs dependencies, validates and deploys. Neither runs menu setup automatically because it requires the setup-process credentials.
+Commit changes before deployment. All release entry points use deploy.sh and require Git, Bash, jq, tar and a supported Node.js with npm. Run `npm run deploy -- --dry-run` to check a clean HEAD archive with npm ci, typecheck, tests, build and Cloudflare validation. A live release records the full Git SHA in the Worker version message and verifies the active version ID. If verification fails, check the active deployment before retrying. Menu setup remains separate.
 
 Menu-only maintenance can also use `POST /admin/commands/sync?language=zh` (languages: empty, `en`, `zh`) with a temporary `COMMAND_SYNC_TOKEN` in `X-Telegram-Bot-Api-Secret-Token`. It updates and verifies group, administrator and owner menus without changing the Webhook. Remove the temporary Secret after use; the endpoint rejects requests when it is absent.
 

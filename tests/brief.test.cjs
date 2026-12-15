@@ -7,7 +7,7 @@ const worker = require('../src/index.ts').default;
 
 afterEach(() => mock.restoreAll());
 
-function setup() {
+function setup(trendResponse) {
   const records = new Map();
   const writes = [];
   const requests = [];
@@ -32,7 +32,8 @@ function setup() {
       return Response.json({ ok: true });
     }
     requests.push(url);
-    if (u.pathname.endsWith('/coins/markets')) return Response.json([{ id: 'bitcoin', sparkline_in_7d: { price: [100,101,102] } }]);
+    if (u.pathname.endsWith('/coins/markets')) return trendResponse ? trendResponse(options) : Response.json(
+      u.searchParams.get('ids').split(',').map(id => ({ id, sparkline_in_7d: { price: [100,101,102] } })));
     if (u.hostname === 'api.coingecko.com') return Response.json(Object.fromEntries(
       ['bitcoin', 'ethereum', 'binancecoin', 'solana', 'the-open-network', 'polkadot', 'chainlink', 'avalanche-2', 'uniswap', 'aave', 'pax-gold']
         .map(id => [id, { usd: 100 + revision, usd_24h_change: revision, last_updated_at: Math.floor(Date.now() / 1000) }])));
@@ -51,7 +52,18 @@ function setup() {
   return { env, records, writes, requests, messages, next: () => revision++ };
 }
 
+function healthySources() {
+  mock.method(require('../src/calendar.ts'), 'fetchCalendar', async () => ({
+    events: [], sources: ['BLS', 'Fed', 'EIA'].map(source => ({ source, ok: true })),
+  }));
+  mock.method(require('../src/oil.ts'), 'fetchOilPrices', async () => ({
+    international: ['BZ=F', 'CL=F'].map(symbol => ({ symbol, price: 100 })),
+    philippines: { publishedAt: '2026-12-14', diesel: 50, gasoline: 60 },
+  }));
+}
+
 test('manual generation caches one immutable report for 24 hours and subsequent requests do not fetch', async () => {
+  healthySources();
   const s = setup();
   const first = await getBrief(s.env);
   const calls = s.requests.length;
@@ -61,11 +73,13 @@ test('manual generation caches one immutable report for 24 hours and subsequent 
   assert.equal(cached.generatedAt, first.generatedAt);
   assert.equal(cached.html, first.html);
   assert.equal(s.requests.length, calls);
-  assert.ok(calls > 20);
+  assert.ok(calls >= 18);
+  assert.match(s.requests[0], /coins\/markets/);
+  assert.match(s.requests[1], /simple\/price/);
   assert.ok(s.writes.filter(w => w.key.startsWith(BRIEF_REPORT_PREFIX)).every(w => w.options.expirationTtl === 7 * 86400));
   assert.ok(s.writes.filter(w => w.key === BRIEF_LATEST_KEY).every(w => w.options.expirationTtl === 86400));
   assert.equal(s.records.get(BRIEF_LATEST_KEY), first.id);
-  assert.match(first.html, /部分|不完整/);
+  assert.equal(first.quality, 'complete');
   assert.equal((first.html.match(/<a class="card /g) || []).length, 26);
   const market = first.html.match(/<section id="market">([\s\S]*?)<\/section>/)[1];
   assert.equal((market.match(/<svg /g) || []).length, 5);
@@ -76,6 +90,7 @@ test('manual generation caches one immutable report for 24 hours and subsequent 
 });
 
 test('24 hours refreshes the latest cache while historical links remain readable for 7 days', async () => {
+  healthySources();
   const s = setup();
   let now = Date.now();
   mock.method(Date, 'now', () => now);
@@ -285,4 +300,92 @@ test('production and example preserve all daily schedules and the brief is a pub
     assert.deepEqual(crons.sort(), ['0 15-17 * * *', '0 3 * * *', '30 2 * * *']);
   }
   assert.match(readFileSync('commands.txt', 'utf8'), /^brief - /m);
+});
+
+test('brief retries one timeout, caches a complete batch and labels fallback without renewing it', async () => {
+  healthySources();
+  let calls = 0;
+  let now = Date.now();
+  mock.method(Date, 'now', () => now);
+  const s = setup(() => {
+    calls++;
+    if (calls === 2) return Response.json(require('../src/crypto.ts').CRYPTO_SYMBOLS.map(({ id }) =>
+      ({ id, sparkline_in_7d: { price: [1, 2] } })));
+    if (calls === 3) return Response.json([{ id: 'bitcoin', sparkline_in_7d: { price: [3, 4] } }]);
+    throw new DOMException('timeout', 'TimeoutError');
+  });
+  const first = await getBrief(s.env, true);
+  assert.equal(calls, 2);
+  assert.doesNotMatch(first.summary, /Crypto 走势/);
+  const key = 'brief:crypto-trends:v1';
+  const saved = s.records.get(key);
+  assert.equal(s.writes.find(w => w.key === key).options.expirationTtl, 172800);
+  now += 86400000;
+  const fallback = await getBrief(s.env, true);
+  assert.equal(calls, 4);
+  assert.equal(fallback.quality, 'degraded');
+  assert.equal(s.writes.at(-1).options.expirationTtl, 300);
+  assert.match(fallback.summary, /Crypto 走势使用 .* UTC\+8 的缓存（ETH、/);
+  assert.match(fallback.html, /Crypto 走势使用/);
+  assert.equal(fallback.html.match(/<section id="crypto">([\s\S]*?)<\/section>/)[1].match(/<svg /g).length, 11);
+  assert.equal(s.records.get(key), saved);
+  now += 86400000;
+  const expired = await getBrief(s.env, true);
+  assert.equal(calls, 6);
+  assert.match(expired.summary, /部分数据缺失：.*Crypto 走势/);
+  assert.doesNotMatch(expired.summary, /走势使用/);
+  assert.doesNotMatch(expired.html, /id="fill-BTC"/);
+});
+
+test('brief respects Retry-After and ignores malformed cache series', async () => {
+  const s = setup(() => new Response('', { status: 429, headers: { 'Retry-After': '60' } }));
+  s.records.set('brief:crypto-trends:v1', JSON.stringify({ savedAt: Date.now(), series: { bitcoin: [1, -2] } }));
+  const report = await getBrief(s.env, true);
+  assert.equal(s.requests.filter(url => url.includes('/coins/markets')).length, 1);
+  assert.match(report.summary, /部分数据缺失：.*Crypto 走势/);
+  assert.doesNotMatch(report.html, /id="fill-BTC"/);
+});
+
+test('one missing trend degrades the latest pointer for 5 minutes, then recovers on demand', async () => {
+  healthySources();
+  let now = Date.now();
+  mock.method(Date, 'now', () => now);
+  const timeouts = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  mock.method(AbortSignal, 'timeout', ms => {
+    const signal = timeout(ms);
+    timeouts.push([signal, ms]);
+    return signal;
+  });
+  let attempts = 0;
+  const s = setup(options => {
+    assert.equal(timeouts.find(([signal]) => signal === options.signal)[1], 5000);
+    attempts++;
+    const coins = require('../src/crypto.ts').CRYPTO_SYMBOLS;
+    return Response.json(coins.slice(attempts <= 2 ? 1 : 0).map(({ id }) =>
+      ({ id, sparkline_in_7d: { price: [2, 3] } })));
+  });
+  const partial = await getBrief(s.env);
+  assert.equal(attempts, 2);
+  assert.equal(partial.quality, 'degraded');
+  assert.match(partial.summary, /部分数据缺失：Crypto 走势/);
+  assert.equal(s.writes.at(-1).key, BRIEF_LATEST_KEY);
+  assert.equal(s.writes.at(-1).options.expirationTtl, 300);
+  now += 299999;
+  assert.equal((await getBrief(s.env)).id, partial.id);
+  now++;
+  const fresh = await getBrief(s.env);
+  assert.equal(attempts, 3);
+  assert.equal(fresh.quality, 'complete');
+  assert.equal(s.writes.at(-1).options.expirationTtl, 86400);
+  assert.equal((await readBrief(s.env.HN_STORIES, partial.id)).html, partial.html);
+  assert.equal(s.messages.length, 0);
+});
+
+test('other missing sections also shorten the latest cache', async () => {
+  const s = setup();
+  const report = await getBrief(s.env);
+  assert.equal(report.quality, 'degraded');
+  assert.match(report.summary, /油价、经济日程/);
+  assert.equal(s.writes.at(-1).options.expirationTtl, 300);
 });
